@@ -31,6 +31,7 @@ public final class Engine {
         int base, custom;
         int tierMask; // bit0 bronze, bit1 silver, bit2 gold, for base cards seen with this icon
         int rare = -1; // card type (rareflag) this icon stands for, once a revealed card told us
+        int confirm;   // how many revealed cards agreed with 'rare'
     }
 
     /** A hint after the icon was recognised. */
@@ -60,6 +61,10 @@ public final class Engine {
     final List<Card> customs = new ArrayList<>();
     final Map<String, Card> customByFace = new HashMap<>();
     public boolean dirty;
+    final Map<Integer, Card> byId = new HashMap<>();
+    final java.util.Set<Integer> fixedIds = new java.util.HashSet<>();
+    private String pendingKey;
+    private int pendingCount;
     /** MADFUT's Higher or Lower only deals gold and special cards; lowest base rating allowed in the pool. */
     public int minBaseOvr = 0;
 
@@ -88,6 +93,7 @@ public final class Engine {
             if (p.length > 14 && p[14].trim().equals("1")) continue; // women's cards are not in Higher or Lower
             try {
                 Card c = new Card();
+                c.id = Integer.parseInt(p[0]);
                 c.name = p[1];
                 c.s[0] = Integer.parseInt(p[2]);
                 c.pos = p[3];
@@ -97,6 +103,7 @@ public final class Engine {
                 if (p.length > 13) c.rare = Integer.parseInt(p[13].trim());
                 base.add(c);
                 baseByFace.computeIfAbsent(c.faceKey(), k -> new ArrayList<>()).add(c);
+                if (c.id > 0) byId.put(c.id, c);
             } catch (NumberFormatException ignored) {
             }
         }
@@ -141,6 +148,16 @@ public final class Engine {
                 switch (p[0]) {
                     case "M": // old setting (gold-only pool), no longer used
                         break;
+                    case "O": { // a card corrected from a reveal
+                        Card c = byId.get(Integer.parseInt(p[1]));
+                        if (c == null) break;
+                        String[] st = p[2].split(",");
+                        int[] ns = new int[7];
+                        for (int i = 0; i < 7; i++) ns[i] = Integer.parseInt(st[i]);
+                        update(c, ns, p[3], Integer.parseInt(p[4]), Integer.parseInt(p[5]), Integer.parseInt(p[6]));
+                        fixedIds.add(c.id);
+                        break;
+                    }
                     case "R":
                         learnedRefs.add(new Ref(p[1].charAt(0), Integer.parseInt(p[2]), Fingerprint.decode(p[3])));
                         break;
@@ -152,6 +169,7 @@ public final class Engine {
                         t.tierMask = Integer.parseInt(p[4]);
                         t.fp = Fingerprint.decode(p[5]);
                         if (p.length > 6) t.rare = Integer.parseInt(p[6]);
+                        if (p.length > 7) t.confirm = Integer.parseInt(p[7]);
                         types.put(t.key, t);
                         break;
                     }
@@ -179,7 +197,14 @@ public final class Engine {
         out.write("M\t" + minBaseOvr + "\n");
         for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\n");
         for (TypeInfo t : types.values()) {
-            out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\t" + t.rare + "\n");
+            out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\t" + t.rare + "\t" + t.confirm + "\n");
+        }
+        for (int id : fixedIds) {
+            Card c = byId.get(id);
+            if (c == null) continue;
+            StringBuilder st = new StringBuilder();
+            for (int i = 0; i < 7; i++) st.append(i == 0 ? "" : ",").append(c.s[i]);
+            out.write("O\t" + id + "\t" + st + "\t" + c.pos + "\t" + c.nation + "\t" + c.club + "\t" + c.rare + "\n");
         }
         for (Card c : customs) {
             StringBuilder st = new StringBuilder();
@@ -446,56 +471,190 @@ public final class Engine {
 
     // ---------------- learning from the reveal ----------------
 
-    /** Call on a CORRECT / WRONG screen. Returns a short note of what was learned, or null. */
+    /** Call on a CORRECT / WRONG screen. Returns a short note of what was learned or fixed, or null. */
     public String reveal(ScreenParser.Read r) {
         if (lastClues == null || r.revealed == null) return null;
         String key = r.revealed.faceKey() + "|" + (lastCurrent == null ? "" : lastCurrent.faceKey());
         if (key.equals(learnedFor)) return null;
         if (r.revealedPrev != null && lastCurrent != null && !r.revealedPrev.sameFace(lastCurrent)) return null;
+        // only trust a reading seen on 3 frames in a row (a misread must not "fix" a correct card)
+        if (!key.equals(pendingKey)) {
+            pendingKey = key;
+            pendingCount = 1;
+            return null;
+        }
+        if (++pendingCount < 3) return null;
         learnedFor = key;
         dirty = true;
 
-        Card card = r.revealed;
-        List<Card> hits = baseByFace.get(card.faceKey());
-        Card baseCard = hits == null || hits.isEmpty() ? null : hits.get(0);
-
-        if (baseCard != null) {
+        Card seen = r.revealed;
+        Card match = exact(seen);
+        StringBuilder note = new StringBuilder();
+        if (match == null) {
+            match = closest(seen);
+            if (match != null) {
+                String what = diff(match, seen);
+                update(match, seen.s, seen.pos, match.nation, match.club, match.rare);
+                if (!match.custom) fixedIds.add(match.id);
+                note.append("fixed ").append(name(match)).append(": ").append(what);
+            }
+        }
+        if (match == null) {
+            Card custom = new Card();
+            custom.custom = true;
+            custom.name = "special";
+            System.arraycopy(seen.s, 0, custom.s, 0, 7);
+            custom.pos = seen.pos;
             for (Clue c : lastClues) {
-                if (c.kind == 'P' || c.fp == null) continue;
-                if (c.kind == NATION) {
-                    if (c.id != baseCard.nation) learnedRefs.add(new Ref(NATION, baseCard.nation, c.fp));
-                    continue;
-                }
-                double dc = refDist(CLUB, baseCard.club, c.fp);
-                boolean isClub = c.kind == CLUB ? (c.id == baseCard.club || dc < 60) : dc < 40;
-                if (isClub) {
-                    if (c.id != baseCard.club) learnedRefs.add(new Ref(CLUB, baseCard.club, c.fp));
-                } else {
+                if (c.kind == NATION) custom.nation = c.id;
+                else if (c.kind == CLUB) custom.club = c.id;
+                else if (c.kind == TYPE) {
                     TypeInfo t = typeFor(c);
-                    t.base++;
-                    t.tierMask |= tierBit(baseCard.s[0]);
-                    if (baseCard.rare >= 0) t.rare = baseCard.rare;
+                    t.custom++;
+                    custom.typeKey = t.key;
                 }
             }
-            return baseCard.name + (baseCard.isSpecial() ? " (special)" : "");
+            addCustom(custom);
+            return "new card saved (" + customs.size() + " added)";
         }
+        String icons = learnIcons(match);
+        if (note.length() == 0) note.append(name(match)).append(" ✔");
+        if (!icons.isEmpty()) note.append("\n").append(icons);
+        return note.toString();
+    }
 
-        Card custom = new Card();
-        custom.custom = true;
-        custom.name = "special";
-        System.arraycopy(card.s, 0, custom.s, 0, 7);
-        custom.pos = card.pos;
+    private Card exact(Card seen) {
+        List<Card> hits = baseByFace.get(seen.faceKey());
+        if (hits != null && !hits.isEmpty()) return hits.get(0);
+        return customByFace.get(seen.faceKey());
+    }
+
+    /** The saved card that is most likely the same card with a few wrong numbers. */
+    private Card closest(Card seen) {
+        int nation = -1, club = -1, rare = -1;
         for (Clue c : lastClues) {
-            if (c.kind == NATION) custom.nation = c.id;
-            else if (c.kind == CLUB) custom.club = c.id;
-            else if (c.kind == TYPE) {
-                TypeInfo t = typeFor(c);
-                t.custom++;
-                custom.typeKey = t.key;
+            if (c.kind == NATION && c.dist < 20) nation = c.id;
+            if (c.kind == CLUB && c.dist < 15) club = c.id;
+            if (c.kind == TYPE && c.typeKey != null) {
+                TypeInfo t = types.get(c.typeKey);
+                if (t != null && t.confirm >= 2) rare = t.rare;
             }
         }
-        addCustom(custom);
-        return "special saved (" + customs.size() + ")";
+        Card best = null;
+        int bestEq = 0, bestDiff = Integer.MAX_VALUE;
+        List<Card> all = new ArrayList<>(base);
+        all.addAll(customs);
+        for (Card c : all) {
+            int eq = 0, diff = 0;
+            for (int i = 0; i < 7; i++) {
+                if (c.s[i] == seen.s[i]) eq++;
+                diff += Math.abs(c.s[i] - seen.s[i]);
+            }
+            boolean samePos = seen.pos.equals(c.pos);
+            if (eq < 5 || diff > 15 || (!samePos && eq < 6)) continue;
+            if (nation >= 0 && c.nation >= 0 && c.nation != nation) continue;
+            if (club >= 0 && c.club >= 0 && c.club != club) continue;
+            if (rare >= 0 && c.rare >= 0 && c.rare != rare && !(rare <= 1 && c.rare <= 1)) continue;
+            if (eq > bestEq || (eq == bestEq && diff < bestDiff)) {
+                best = c;
+                bestEq = eq;
+                bestDiff = diff;
+            }
+        }
+        return best;
+    }
+
+    private static String diff(Card old, Card seen) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 7; i++) {
+            if (old.s[i] != seen.s[i]) {
+                b.append(b.length() > 0 ? ", " : "").append(Card.LABELS[i]).append(' ')
+                        .append(old.s[i]).append('→').append(seen.s[i]);
+            }
+        }
+        if (!seen.pos.equals(old.pos)) b.append(b.length() > 0 ? ", " : "").append(old.pos).append('→').append(seen.pos);
+        return b.toString();
+    }
+
+    private static String name(Card c) {
+        return c.name == null ? "card" : c.name;
+    }
+
+    /** Changes a saved card and keeps the lookup by face up to date. */
+    private void update(Card c, int[] s, String pos, int nation, int club, int rare) {
+        if (c.custom) customByFace.remove(c.faceKey());
+        else {
+            List<Card> l = baseByFace.get(c.faceKey());
+            if (l != null) l.remove(c);
+        }
+        System.arraycopy(s, 0, c.s, 0, 7);
+        c.pos = pos;
+        c.nation = nation;
+        c.club = club;
+        c.rare = rare;
+        if (c.custom) customByFace.put(c.faceKey(), c);
+        else baseByFace.computeIfAbsent(c.faceKey(), k -> new ArrayList<>()).add(c);
+        rareCounts.clear();
+    }
+
+    /**
+     * Compares the hints of the question with the card that came. Wrong icon memories are replaced;
+     * when an icon is very clearly recognised, the card's own nation / club / type is corrected instead.
+     */
+    private String learnIcons(Card card) {
+        StringBuilder note = new StringBuilder();
+        for (Clue c : lastClues) {
+            if (c.kind == 'P' || c.fp == null) continue;
+            if (c.kind == NATION) {
+                if (c.id == card.nation) continue;
+                if (c.dist < 12 && c.id >= 0 && !card.custom) {
+                    note.append("nation fixed: ").append(nations.getOrDefault(c.id, "?")).append(' ');
+                    update(card, card.s, card.pos, c.id, card.club, card.rare);
+                    fixedIds.add(card.id);
+                } else {
+                    replaceRef(NATION, card.nation, c.fp);
+                }
+                continue;
+            }
+            double dc = refDist(CLUB, card.club, c.fp);
+            boolean isClub = c.kind == CLUB ? (c.id == card.club || dc < 60) : dc < 40;
+            if (c.kind == CLUB && !isClub && c.dist < 10 && !card.custom) {
+                // the badge is clearly this club: the saved club is wrong
+                note.append("club fixed: ").append(clubs.getOrDefault(c.id, "?")).append(' ');
+                update(card, card.s, card.pos, card.nation, c.id, card.rare);
+                fixedIds.add(card.id);
+                continue;
+            }
+            if (isClub) {
+                if (c.id != card.club) replaceRef(CLUB, card.club, c.fp);
+                continue;
+            }
+            TypeInfo t = typeFor(c);
+            t.base++;
+            t.tierMask |= tierBit(card.s[0]);
+            if (card.rare < 0) continue;
+            boolean sameType = t.rare == card.rare || (t.rare <= 1 && t.rare >= 0 && card.rare <= 1);
+            if (sameType) {
+                t.confirm++;
+            } else if (t.rare >= 0 && t.confirm >= 2 && !card.custom) {
+                // this icon is well known: the card's saved type is wrong
+                note.append("type fixed ");
+                update(card, card.s, card.pos, card.nation, card.club, t.rare);
+                fixedIds.add(card.id);
+            } else {
+                t.rare = card.rare;
+                t.confirm = 1;
+                t.tierMask = tierBit(card.s[0]);
+            }
+        }
+        return note.toString().trim();
+    }
+
+    /** Forget what this icon was thought to be and remember the right answer. */
+    private void replaceRef(char kind, int id, Fingerprint fp) {
+        if (id < 0) return;
+        learnedRefs.removeIf(r -> r.fp.distance(fp) < learnedMatch);
+        learnedRefs.add(new Ref(kind, id, fp));
     }
 
     private TypeInfo typeFor(Clue c) {

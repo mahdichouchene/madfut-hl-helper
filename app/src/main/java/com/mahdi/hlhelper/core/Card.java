@@ -5,6 +5,7 @@ package com.mahdi.hlhelper.core;
  * (PAC SHO PAS DRI DEF PHY, or DIV HAN KIC REF SPD POS for goalkeepers).
  */
 public final class Card {
+    public int id = -1;
     public String name;
     public int[] s = new int[7];
     public String pos;           // primary position, e.g. "ST"
