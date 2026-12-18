@@ -28,6 +28,15 @@ jobs:
           pip install pillow
           python scripts/fetch_db.py app/src/main/assets refimg
 
+      - name: Check edition (debug)
+        continue-on-error: true
+        run: |
+          grep -P "\t(Beier|Truffert|Mayulu|Tagliafico|Foden)\t" app/src/main/assets/cards.tsv || true
+          for u in "https://drop-api.ea.com/rating/ea-sports-fc-27?locale=en&limit=1" "https://drop-api.ea.com/rating/ea-sports-fc?locale=en&limit=1&game=fc27" "https://drop-api.ea.com/rating/fc-27?locale=en&limit=1" "https://drop-api.ea.com/rating/ea-sports-fc-26?locale=en&limit=1"; do
+            echo "== $u"; curl -s -m 20 -A "Mozilla/5.0" "$u" | head -c 400; echo; done
+          curl -s -m 30 -A "Mozilla/5.0" "https://www.ea.com/games/ea-sports-fc/ratings" | grep -o 'drop-api[^"\\ ]*' | sort -u | head
+          curl -s -m 30 -A "Mozilla/5.0" "https://www.ea.com/games/ea-sports-fc/ratings" | grep -o 'FC[™ ]*2[67][^<]\{0,40\}' | sort | uniq -c | sort -rn | head -5
+
       - name: Fingerprint flags and badges
         run: |
           mkdir -p tools/out
