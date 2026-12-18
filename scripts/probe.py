@@ -1,16 +1,18 @@
 import re, urllib.request, json
-from concurrent.futures import ThreadPoolExecutor
 UA={"User-Agent":"Mozilla/5.0 (compatible; madfut-hl-helper build; +https://github.com/mahdichouchene/madfut-hl-helper)"}
 def get(u):
     try: return urllib.request.urlopen(urllib.request.Request(u,headers=UA),timeout=40).read().decode("utf-8","replace")
     except Exception as e: return "ERR "+str(e)
-h=get("https://futmind.com/players")
-chunks=set(re.findall(r'(?:src|href)="(/_next/static/[^"]+\.js)"',h))
-bm=[c for c in chunks if "buildManifest" in c][0]; t=get("https://futmind.com"+bm)
-allc=sorted(set("/_next/"+x for x in re.findall(r'"(static/chunks/[^"]+\.js)"',t))|chunks)
-with ThreadPoolExecutor(4) as ex: texts=list(ex.map(lambda j:get("https://futmind.com"+j),allc))
-eps=set()
-for j,c in zip(allc,texts):
-    for x in re.findall(r'[`"](/v\d+/[^`"]{0,80})[`"]',c): eps.add(x)
-    for x in set(re.findall(r'.{0,100}[`"]/v\d+/players?[`"/?$][^;]{0,160}',c)): print("CTX",j[-22:],x[:320])
-print("EPS",sorted(eps))
+s=get("https://futmind.com/sitemap_en.xml"); urls=[u for u in re.findall(r'<loc>([^<]+)</loc>',s) if "/players" in u]
+print("PURL",len(urls),urls[:12])
+cand=[u for u in urls if re.search(r'/players/\d',u)]
+print("CAND",cand[:5])
+for u in (cand[:1] or []):
+    p=get(u); m=re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',p,re.S)
+    if m:
+        pp=json.loads(m.group(1))["props"]["pageProps"]
+        for k,v in pp.items():
+            if k!="locales": print("PV",k,json.dumps(v)[:1500])
+c=get("https://futmind.com/_next/static/chunks/25-ya86sc1psc.js")
+for x in sorted(set(re.findall(r'.{0,40}`/v\d[^`]{0,80}`.{0,40}',c)))[:40]: print("TPL",x[:200])
+for x in sorted(set(re.findall(r'.{0,80}player.{0,80}',c)))[:30]: print("PL",x[:200])
