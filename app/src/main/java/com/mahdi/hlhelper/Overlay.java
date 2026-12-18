@@ -15,6 +15,8 @@ final class Overlay {
 
     interface OnTap { void onTap(); }
 
+    interface OnLongPress { void onLongPress(); }
+
     private final WindowManager wm;
     private final TextView view;
     private final WindowManager.LayoutParams lp;
@@ -23,7 +25,7 @@ final class Overlay {
     private int strokePx;
 
     @SuppressLint("ClickableViewAccessibility")
-    Overlay(Context ctx, OnTap onTap) {
+    Overlay(Context ctx, OnTap onTap, OnLongPress onLong) {
         wm = ctx.getSystemService(WindowManager.class);
         float d = ctx.getResources().getDisplayMetrics().density;
         view = new TextView(ctx);
@@ -52,7 +54,7 @@ final class Overlay {
         view.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    v.setTag(new float[]{e.getRawX(), e.getRawY(), lp.x, lp.y, 0});
+                    v.setTag(new float[]{e.getRawX(), e.getRawY(), lp.x, lp.y, 0, e.getEventTime()});
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float[] s = (float[]) v.getTag();
@@ -67,7 +69,10 @@ final class Overlay {
                 }
                 case MotionEvent.ACTION_UP: {
                     float[] s = (float[]) v.getTag();
-                    if (s != null && s[4] == 0) onTap.onTap();
+                    if (s != null && s[4] == 0) {
+                        if (e.getEventTime() - s[5] > 600) onLong.onLongPress();
+                        else onTap.onTap();
+                    }
                     return true;
                 }
                 default:

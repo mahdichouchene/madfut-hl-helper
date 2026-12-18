@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
                 + "• Tap Start, then choose to share the ENTIRE screen (or the MADFUT app).\n"
                 + "• Open MADFUT → Higher or Lower. A box appears at the top with the odds.\n"
                 + "• Tap the box to see the matching cards; drag it to move it.\n"
+                + "• Long-press the box to save a debug picture (Pictures/HLHelper) to send to Claude.\n"
                 + "• Every revealed card is learned, so special cards get added as you play.\n"
                 + "• The helper only reads the screen. It never taps anything.");
         root.addView(help);

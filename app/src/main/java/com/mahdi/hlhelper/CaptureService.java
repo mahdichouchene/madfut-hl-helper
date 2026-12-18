@@ -67,6 +67,7 @@ public class CaptureService extends Service {
     private boolean ready;
     private Engine.Odds lastOdds;
     private volatile boolean details;
+    private volatile boolean saveNext;
     private long lastSeen;
     private String learnedNote = "";
 
@@ -109,10 +110,17 @@ public class CaptureService extends Service {
         display = projection.createVirtualDisplay("hl-helper", width, height, dpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, work);
 
+        try {
+            Debug.BuildConfigInfo.VERSION = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
         ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         overlay = new Overlay(this, () -> {
             details = !details;
             work.post(this::redraw);
+        }, () -> {
+            saveNext = true;
+            show("Saving debug picture…", 0xFF3498DB);
         });
         overlay.show();
         overlay.set("HL Helper: loading card database…", 0xFF9B59FF);
@@ -192,14 +200,24 @@ public class CaptureService extends Service {
         }
         int[] px = new int[w * h];
         bmp.getPixels(px, 0, w, 0, 0, w, h);
-        bmp.recycle();
 
         ScreenParser.Read read = parser.parse(w, h, px, lines, words);
         if (read.kind == ScreenParser.Kind.QUESTION) {
             lastOdds = engine.question(read);
             lastSeen = System.currentTimeMillis();
             redraw();
-        } else if (read.kind == ScreenParser.Kind.REVEAL) {
+        }
+        if (saveNext) {
+            saveNext = false;
+            String file = Debug.save(this, bmp, Debug.describe(engine, read,
+                    read.kind == ScreenParser.Kind.QUESTION ? lastOdds : null, words));
+            show(file == null ? "Could not save debug picture" : "Saved: Pictures/HLHelper/" + file
+                    + "\nSend it to Claude", 0xFF3498DB);
+            bmp.recycle();
+            return;
+        }
+        bmp.recycle();
+        if (read.kind == ScreenParser.Kind.REVEAL) {
             String note = engine.reveal(read);
             if (note != null) {
                 learnedNote = "learned: " + note;
