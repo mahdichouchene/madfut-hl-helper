@@ -1,18 +1,15 @@
-import re, urllib.request, json
-UA={"User-Agent":"Mozilla/5.0 (compatible; madfut-hl-helper build; +https://github.com/mahdichouchene/madfut-hl-helper)"}
+import urllib.request, json
+UA={"User-Agent":"Mozilla/5.0 (compatible; madfut-hl-helper build; +https://github.com/mahdichouchene/madfut-hl-helper)","Accept":"application/json"}
 def get(u):
     try: return urllib.request.urlopen(urllib.request.Request(u,headers=UA),timeout=40).read().decode("utf-8","replace")
     except Exception as e: return "ERR "+str(e)
-s=get("https://futmind.com/sitemap_en.xml"); urls=[u for u in re.findall(r'<loc>([^<]+)</loc>',s) if "/players" in u]
-print("PURL",len(urls),urls[:12])
-cand=[u for u in urls if re.search(r'/players/\d',u)]
-print("CAND",cand[:5])
-for u in (cand[:1] or []):
-    p=get(u); m=re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',p,re.S)
-    if m:
-        pp=json.loads(m.group(1))["props"]["pageProps"]
-        for k,v in pp.items():
-            if k!="locales": print("PV",k,json.dumps(v)[:1500])
-c=get("https://futmind.com/_next/static/chunks/25-ya86sc1psc.js")
-for x in sorted(set(re.findall(r'.{0,40}`/v\d[^`]{0,80}`.{0,40}',c)))[:40]: print("TPL",x[:200])
-for x in sorted(set(re.findall(r'.{0,80}player.{0,80}',c)))[:30]: print("PL",x[:200])
+for q in ["","?page=1","?page=2","?page=1&limit=100"]:
+    t=get("https://futmind.com/api/beta/players"+q); print("RESP",q,len(t),t[:300].replace("\n"," "))
+    try:
+        d=json.loads(t)
+        if isinstance(d,dict):
+            print("KEYS",q,{k:(type(v).__name__, len(v) if hasattr(v,'__len__') else v) for k,v in d.items()})
+            for k,v in d.items():
+                if isinstance(v,list) and v: print("ITEM",q,k,json.dumps(v[0])[:2500]); break
+        elif isinstance(d,list): print("LIST",len(d),json.dumps(d[0])[:2500])
+    except Exception as e: print("NOJSON",e)
