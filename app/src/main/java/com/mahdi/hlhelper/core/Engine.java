@@ -30,6 +30,7 @@ public final class Engine {
         Fingerprint fp;
         int base, custom;
         int tierMask; // bit0 bronze, bit1 silver, bit2 gold, for base cards seen with this icon
+        int rare = -1; // card type (rareflag) this icon stands for, once a revealed card told us
     }
 
     /** A hint after the icon was recognised. */
@@ -63,7 +64,7 @@ public final class Engine {
     public int minBaseOvr = 75;
 
     // thresholds (tuned on screenshots; real EA images may need adjustment)
-    public double refMatch = 34, learnedMatch = 22, typeMatch = 22;
+    public double refMatch = 34, learnedMatch = 22, typeMatch = 15;
 
     // last question, used to learn when the answer is revealed
     private List<Clue> lastClues;
@@ -92,6 +93,7 @@ public final class Engine {
                 c.nation = Integer.parseInt(p[4]);
                 c.club = Integer.parseInt(p[5]);
                 for (int i = 0; i < 6; i++) c.s[i + 1] = Integer.parseInt(p[7 + i]);
+                if (p.length > 13) c.rare = Integer.parseInt(p[13].trim());
                 base.add(c);
                 baseByFace.computeIfAbsent(c.faceKey(), k -> new ArrayList<>()).add(c);
             } catch (NumberFormatException ignored) {
@@ -149,6 +151,7 @@ public final class Engine {
                         t.custom = Integer.parseInt(p[3]);
                         t.tierMask = Integer.parseInt(p[4]);
                         t.fp = Fingerprint.decode(p[5]);
+                        if (p.length > 6) t.rare = Integer.parseInt(p[6]);
                         types.put(t.key, t);
                         break;
                     }
@@ -176,7 +179,7 @@ public final class Engine {
         out.write("M\t" + minBaseOvr + "\n");
         for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\n");
         for (TypeInfo t : types.values()) {
-            out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\n");
+            out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\t" + t.rare + "\n");
         }
         for (Card c : customs) {
             StringBuilder st = new StringBuilder();
@@ -345,6 +348,14 @@ public final class Engine {
         return c;
     }
 
+    private final Map<Integer, Integer> rareCounts = new HashMap<>();
+
+    String describeType(TypeInfo t) {
+        if (t.rare <= 1) return "normal gold";
+        if (rareCounts.isEmpty()) for (Card c : base) rareCounts.merge(c.rare, 1, Integer::sum);
+        return "special type #" + t.rare + " (" + rareCounts.getOrDefault(t.rare, 0) + " cards)";
+    }
+
     static int tierBit(int ovr) {
         return ovr >= 75 ? 4 : ovr >= 65 ? 2 : 1;
     }
@@ -369,7 +380,9 @@ public final class Engine {
         lastCurrent = r.current;
 
         List<Card> baseHits = new ArrayList<>(), customHits = new ArrayList<>();
-        for (Card c : base) if (c.s[0] >= minBaseOvr && matches(c, pos, nation, club)) baseHits.add(c);
+        for (Card c : base) {
+            if ((c.isSpecial() || c.s[0] >= minBaseOvr) && matches(c, pos, nation, club)) baseHits.add(c);
+        }
         for (Card c : customs) if (matches(c, pos, nation, club)) customHits.add(c);
 
         List<Card> pool = new ArrayList<>();
@@ -377,7 +390,11 @@ public final class Engine {
             TypeInfo t = types.get(typeKey);
             List<Card> typed = new ArrayList<>();
             for (Card c : customHits) if (typeKey.equals(c.typeKey)) typed.add(c);
-            if (t != null && t.base > 0 && t.base >= 2 * t.custom) {
+            if (t != null && t.rare >= 0) {
+                for (Card c : baseHits) if (c.rare == t.rare) pool.add(c);
+                pool.addAll(typed);
+                o.poolNote = describeType(t);
+            } else if (t != null && t.base > 0 && t.base >= 2 * t.custom) {
                 for (Card c : baseHits) if ((tierBit(c.s[0]) & t.tierMask) != 0) pool.add(c);
                 pool.addAll(typed);
                 o.poolNote = "base cards (" + tierName(t.tierMask) + ")";
@@ -387,7 +404,7 @@ public final class Engine {
             } else {
                 pool.addAll(baseHits);
                 pool.addAll(customHits);
-                o.poolNote = "new card type " + typeKey + " (not learned yet)";
+                o.poolNote = "new card-type icon: learns it after one reveal";
                 unknownIcon = true;
             }
         } else {
@@ -453,9 +470,10 @@ public final class Engine {
                     TypeInfo t = typeFor(c);
                     t.base++;
                     t.tierMask |= tierBit(baseCard.s[0]);
+                    if (baseCard.rare >= 0) t.rare = baseCard.rare;
                 }
             }
-            return "base: " + baseCard.name;
+            return baseCard.name + (baseCard.isSpecial() ? " (special)" : "");
         }
 
         Card custom = new Card();
@@ -502,8 +520,10 @@ public final class Engine {
             case CLUB: return clubs.getOrDefault(c.id, "club " + c.id);
             default: {
                 TypeInfo t = c.typeKey == null ? null : types.get(c.typeKey);
-                if (t != null && t.base > 0 && t.base >= 2 * t.custom) return "type " + tierName(t.tierMask);
-                return "type " + c.typeKey;
+                if (t == null) return "type ?";
+                if (t.rare >= 0) return describeType(t);
+                if (t.base > 0 && t.base >= 2 * t.custom) return "type " + tierName(t.tierMask);
+                return "type ? (new)";
             }
         }
     }

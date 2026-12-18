@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'   # rebuild daily to pick up new special cards
 
 permissions:
   contents: write
@@ -28,12 +30,12 @@ jobs:
           pip install pillow
           python scripts/fetch_db.py app/src/main/assets refimg
 
-      - name: Probe (debug)
+      - name: Download FC 27 special cards (FUT Mind)
         continue-on-error: true
-        run: python scripts/probe.py
+        run: python scripts/fetch_futmind.py app/src/main/assets
 
       - name: Spot-check cards
-        run: grep -P "\t(Beier|Truffert|Mayulu|Salah)\t" app/src/main/assets/cards.tsv || true
+        run: grep -P "\t(Beier|Truffert|Mayulu|Torres|Foden|Lizarazu|Henry|Cole)\t" app/src/main/assets/cards.tsv | head -40 || true
 
       - name: Fingerprint flags and badges
         run: |
