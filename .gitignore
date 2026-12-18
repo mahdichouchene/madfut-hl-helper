@@ -7,3 +7,4 @@ refimg/
 app/src/main/assets/*.tsv
 !app/src/main/assets/extra_cards.tsv
 !app/src/main/assets/preset_types.tsv
+!app/src/main/assets/extra_types.tsv

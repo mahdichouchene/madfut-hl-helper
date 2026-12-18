@@ -143,6 +143,10 @@ public class CaptureService extends Service {
                 engine.loadTypeNames(asset("types.tsv"));
             } catch (Exception ignored) {
             }
+            try {
+                engine.loadTypeNames(asset("extra_types.tsv"));
+            } catch (Exception ignored) {
+            }
             engine.loadCards(asset("extra_cards.tsv"));     // cards added by hand (MADFUT-only cards)
             engine.loadLearned(asset("preset_types.tsv"));  // card-type icons set up in advance
         } catch (Exception e) {
