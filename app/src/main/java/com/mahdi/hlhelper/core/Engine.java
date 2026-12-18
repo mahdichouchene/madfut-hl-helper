@@ -61,7 +61,7 @@ public final class Engine {
     final Map<String, Card> customByFace = new HashMap<>();
     public boolean dirty;
     /** MADFUT's Higher or Lower only deals gold and special cards; lowest base rating allowed in the pool. */
-    public int minBaseOvr = 75;
+    public int minBaseOvr = 0;
 
     // thresholds (tuned on screenshots; real EA images may need adjustment)
     public double refMatch = 34, learnedMatch = 22, typeMatch = 15;
@@ -138,8 +138,7 @@ public final class Engine {
             String[] p = line.split("\t");
             try {
                 switch (p[0]) {
-                    case "M":
-                        minBaseOvr = Integer.parseInt(p[1]);
+                    case "M": // old setting (gold-only pool), no longer used
                         break;
                     case "R":
                         learnedRefs.add(new Ref(p[1].charAt(0), Integer.parseInt(p[2]), Fingerprint.decode(p[3])));
@@ -351,7 +350,7 @@ public final class Engine {
     private final Map<Integer, Integer> rareCounts = new HashMap<>();
 
     String describeType(TypeInfo t) {
-        if (t.rare <= 1) return "normal gold";
+        if (t.rare <= 1) return "normal " + tierName(t.tierMask);
         if (rareCounts.isEmpty()) for (Card c : base) rareCounts.merge(c.rare, 1, Integer::sum);
         return "special type #" + t.rare + " (" + rareCounts.getOrDefault(t.rare, 0) + " cards)";
     }
@@ -391,7 +390,12 @@ public final class Engine {
             List<Card> typed = new ArrayList<>();
             for (Card c : customHits) if (typeKey.equals(c.typeKey)) typed.add(c);
             if (t != null && t.rare >= 0) {
-                for (Card c : baseHits) if (c.rare == t.rare) pool.add(c);
+                for (Card c : baseHits) {
+                    if (c.rare != t.rare && !(t.rare <= 1 && c.rare <= 1)) continue;
+                    // normal cards: the icon is gold, silver or bronze
+                    if (t.rare <= 1 && t.tierMask != 0 && (tierBit(c.s[0]) & t.tierMask) == 0) continue;
+                    pool.add(c);
+                }
                 pool.addAll(typed);
                 o.poolNote = describeType(t);
             } else if (t != null && t.base > 0 && t.base >= 2 * t.custom) {
@@ -455,7 +459,6 @@ public final class Engine {
         Card baseCard = hits == null || hits.isEmpty() ? null : hits.get(0);
 
         if (baseCard != null) {
-            if (baseCard.s[0] < minBaseOvr) minBaseOvr = baseCard.s[0];
             for (Clue c : lastClues) {
                 if (c.kind == 'P' || c.fp == null) continue;
                 if (c.kind == NATION) {

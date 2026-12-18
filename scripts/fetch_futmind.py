@@ -45,8 +45,9 @@ def main():
 
     rows, seen, rares = [], set(), {}
     for it in items:
-        if it.get("gender", 0) != 0 or it.get("itemType", "player") != "player":
+        if it.get("itemType", "player") != "player":
             continue
+        gender = it.get("gender", 0)
         rid = it.get("resourceId") or it.get("id")
         if rid in seen:
             continue
@@ -63,15 +64,19 @@ def main():
         seen.add(same)
         rares[rare] = rares.get(rare, 0) + 1
         rows.append([rid, name, it.get("rating", 0), pos, it.get("nation", -1), it.get("teamid", -1),
-                     1 if pos == "GK" else 0] + [int(x) for x in face[:6]] + [rare])
+                     1 if pos == "GK" else 0] + [int(x) for x in face[:6]] + [rare, gender])
 
     if len(rows) < 15000:
         sys.exit(f"only {len(rows)} cards, keeping the EA list")
     with open(os.path.join(OUT, "cards.tsv"), "w", encoding="utf-8") as f:
-        f.write("id\tname\tovr\tpos\tnation\tclub\tgk\ts1\ts2\ts3\ts4\ts5\ts6\trare\n")
+        f.write("id\tname\tovr\tpos\tnation\tclub\tgk\ts1\ts2\ts3\ts4\ts5\ts6\trare\tgender\n")
         for r in rows:
             f.write("\t".join(str(x) for x in r) + "\n")
     print("cards written:", len(rows), flush=True)
+    for g in (0, 1):
+        b = [r for r in rows if r[-1] == g and r[-2] <= 1]
+        print(f"gender {g}: gold {sum(r[2] >= 75 for r in b)}  silver {sum(65 <= r[2] < 75 for r in b)}"
+              f"  bronze {sum(r[2] < 65 for r in b)}  specials {sum(1 for r in rows if r[-1] == g and r[-2] > 1)}", flush=True)
     print("cards per type (rareflag):", sorted(rares.items(), key=lambda x: -x[1])[:40], flush=True)
 
 
