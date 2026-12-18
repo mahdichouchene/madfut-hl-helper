@@ -59,6 +59,8 @@ public final class Engine {
     final List<Card> customs = new ArrayList<>();
     final Map<String, Card> customByFace = new HashMap<>();
     public boolean dirty;
+    /** MADFUT's Higher or Lower only deals gold and special cards; lowest base rating allowed in the pool. */
+    public int minBaseOvr = 75;
 
     // thresholds (tuned on screenshots; real EA images may need adjustment)
     public double refMatch = 34, learnedMatch = 22, typeMatch = 22;
@@ -134,6 +136,9 @@ public final class Engine {
             String[] p = line.split("\t");
             try {
                 switch (p[0]) {
+                    case "M":
+                        minBaseOvr = Integer.parseInt(p[1]);
+                        break;
                     case "R":
                         learnedRefs.add(new Ref(p[1].charAt(0), Integer.parseInt(p[2]), Fingerprint.decode(p[3])));
                         break;
@@ -168,6 +173,7 @@ public final class Engine {
     }
 
     public void saveLearned(Writer out) throws IOException {
+        out.write("M\t" + minBaseOvr + "\n");
         for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\n");
         for (TypeInfo t : types.values()) {
             out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\n");
@@ -259,6 +265,86 @@ public final class Engine {
         return c;
     }
 
+    /** Flags are wide rectangles; badges and card-type icons are about as wide as tall. */
+    static boolean looksLikeFlag(Fingerprint fp) {
+        return fp.aspect > 1.3f;
+    }
+
+    /**
+     * MADFUT always lists the hints in the same order: card type, club, nation, position
+     * (any of them can be missing). Use that order plus the icon shape to decide what each icon is.
+     */
+    public List<Clue> classifyAll(List<ScreenParser.Hint> hints) {
+        List<Clue> out = new ArrayList<>();
+        List<ScreenParser.Hint> square = new ArrayList<>();
+        for (ScreenParser.Hint h : hints) if (h.pos == null && !looksLikeFlag(h.fp)) square.add(h);
+        for (ScreenParser.Hint h : hints) {
+            Clue c;
+            if (h.pos != null) {
+                c = new Clue();
+                c.kind = 'P';
+                c.pos = h.pos;
+            } else if (looksLikeFlag(h.fp)) {
+                c = match(h.fp, NATION);
+            } else if (square.size() >= 2) {
+                c = square.indexOf(h) == 0 ? typeClue(h.fp) : match(h.fp, CLUB);
+            } else {
+                // a single square icon: club badge or card type
+                Clue club = match(h.fp, CLUB);
+                TypeInfo t = nearestType(h.fp);
+                boolean knownType = t != null && t.fp.distance(h.fp) < typeMatch;
+                if (!knownType && club.dist < refMatch) c = club;
+                else c = typeClue(h.fp);
+            }
+            out.add(c);
+        }
+        return out;
+    }
+
+    private Clue match(Fingerprint fp, char kind) {
+        Clue c = new Clue();
+        c.kind = kind;
+        c.fp = fp;
+        c.dist = Double.MAX_VALUE;
+        for (Ref r : learnedRefs) {
+            if (r.kind != kind) continue;
+            double d = r.fp.distance(fp);
+            if (d < learnedMatch && d < c.dist) { c.dist = d; c.id = r.id; }
+        }
+        if (c.id >= 0) return c;
+        for (Ref r : refs) {
+            if (r.kind != kind) continue;
+            double d = r.fp.distance(fp);
+            if (d < c.dist) { c.dist = d; c.id = r.id; }
+        }
+        return c;
+    }
+
+    private TypeInfo nearestType(Fingerprint fp) {
+        TypeInfo best = null;
+        double bd = Double.MAX_VALUE;
+        for (TypeInfo t : types.values()) {
+            double d = t.fp.distance(fp);
+            if (d < bd) { bd = d; best = t; }
+        }
+        return best;
+    }
+
+    private Clue typeClue(Fingerprint fp) {
+        Clue c = new Clue();
+        c.kind = TYPE;
+        c.fp = fp;
+        TypeInfo t = nearestType(fp);
+        if (t != null && t.fp.distance(fp) < typeMatch) {
+            c.typeKey = t.key;
+            c.dist = t.fp.distance(fp);
+        } else {
+            c.typeKey = typeFor(c).key;
+            dirty = true;
+        }
+        return c;
+    }
+
     static int tierBit(int ovr) {
         return ovr >= 75 ? 4 : ovr >= 65 ? 2 : 1;
     }
@@ -272,8 +358,7 @@ public final class Engine {
         String pos = null, typeKey = null;
         int nation = -1, club = -1;
         boolean unknownIcon = false;
-        for (ScreenParser.Hint h : r.hints) {
-            Clue c = classify(h);
+        for (Clue c : classifyAll(r.hints)) {
             o.clues.add(c);
             if (c.kind == 'P') pos = c.pos;
             else if (c.kind == NATION) nation = c.id;
@@ -284,7 +369,7 @@ public final class Engine {
         lastCurrent = r.current;
 
         List<Card> baseHits = new ArrayList<>(), customHits = new ArrayList<>();
-        for (Card c : base) if (matches(c, pos, nation, club)) baseHits.add(c);
+        for (Card c : base) if (c.s[0] >= minBaseOvr && matches(c, pos, nation, club)) baseHits.add(c);
         for (Card c : customs) if (matches(c, pos, nation, club)) customHits.add(c);
 
         List<Card> pool = new ArrayList<>();
@@ -353,17 +438,17 @@ public final class Engine {
         Card baseCard = hits == null || hits.isEmpty() ? null : hits.get(0);
 
         if (baseCard != null) {
+            if (baseCard.s[0] < minBaseOvr) minBaseOvr = baseCard.s[0];
             for (Clue c : lastClues) {
                 if (c.kind == 'P' || c.fp == null) continue;
-                // which of the card's attributes does this icon show?
-                double dn = refDist(NATION, baseCard.nation, c.fp);
+                if (c.kind == NATION) {
+                    if (c.id != baseCard.nation) learnedRefs.add(new Ref(NATION, baseCard.nation, c.fp));
+                    continue;
+                }
                 double dc = refDist(CLUB, baseCard.club, c.fp);
-                if (c.kind == NATION && c.id == baseCard.nation) continue;
-                if (c.kind == CLUB && c.id == baseCard.club) continue;
-                if (dn < 70 && dn <= dc) {
-                    learnedRefs.add(new Ref(NATION, baseCard.nation, c.fp));
-                } else if (dc < 70) {
-                    learnedRefs.add(new Ref(CLUB, baseCard.club, c.fp));
+                boolean isClub = c.kind == CLUB ? (c.id == baseCard.club || dc < 60) : dc < 40;
+                if (isClub) {
+                    if (c.id != baseCard.club) learnedRefs.add(new Ref(CLUB, baseCard.club, c.fp));
                 } else {
                     TypeInfo t = typeFor(c);
                     t.base++;

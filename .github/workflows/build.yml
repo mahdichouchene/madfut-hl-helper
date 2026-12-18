@@ -38,6 +38,13 @@ jobs:
           java -cp tools/out BuildRefs refimg app/src/main/assets/refs.tsv
           wc -l app/src/main/assets/*.tsv
 
+      - name: Save database to the data branch
+        run: |
+          mkdir /tmp/data && cp app/src/main/assets/*.tsv /tmp/data/ && cd /tmp/data
+          git init -q -b data && git add . 
+          git -c user.name=ci -c user.email=ci@example.com commit -qm "FC 27 database (build ${{ github.run_number }})"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
