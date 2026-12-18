@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Downloads the FC 27 player ratings from EA's official ratings site and writes
+"""Downloads the FC 27 player ratings from EA's official ratings site (the same data
+its pages show, read from the site's page data) and writes
 the app's assets (cards.tsv, nations.tsv, clubs.tsv) plus the flag/badge images
 used to recognise the hint icons (refimg/)."""
 import json
+import math
 import os
+import re
 import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-API = "https://drop-api.ea.com/rating/ea-sports-fc?locale=en&limit={limit}&offset={offset}"
+SITE = "https://www.ea.com/games/ea-sports-fc/ratings"
+DATA = "https://www.ea.com/_next/data/{build}/games/ea-sports-fc/ratings.json?franchiseSlug=ea-sports-fc&page={page}"
 OUT = sys.argv[1] if len(sys.argv) > 1 else "app/src/main/assets"
 IMG = sys.argv[2] if len(sys.argv) > 2 else "refimg"
 UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
@@ -27,8 +31,20 @@ def get(url, tries=5):
     raise RuntimeError("failed: " + url)
 
 
-def page(offset, limit=100):
-    return json.loads(get(API.format(limit=limit, offset=offset)))
+NEXT = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S)
+
+
+def html_page(page):
+    h = get(f"{SITE}?page={page}").decode("utf-8", "replace")
+    return json.loads(NEXT.search(h).group(1))
+
+
+def details(build, page):
+    try:
+        d = json.loads(get(DATA.format(build=build, page=page), tries=2))
+        return d["pageProps"]["ratingDetails"]
+    except Exception:  # noqa: BLE001  fall back to the HTML page
+        return html_page(page)["props"]["pageProps"]["ratingDetails"]
 
 
 def val(stats, key):
@@ -48,18 +64,18 @@ def clean(s):
 def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(IMG, exist_ok=True)
-    first = page(0)
-    total = first["totalItems"]
-    print("total players:", total, flush=True)
-    items = list(first["items"])
-    offsets = list(range(100, total, 100))
+    first = html_page(1)
+    build = first["buildId"]
+    rd = first["props"]["pageProps"]["ratingDetails"]
+    theme = first["props"]["pageProps"].get("themeSlug")
+    total = rd["totalItems"]
+    print("site edition:", theme, " total players:", total, flush=True)
+    items = list(rd["items"])
+    pages = list(range(2, math.ceil(total / len(rd["items"])) + 1))
     with ThreadPoolExecutor(8) as ex:
-        for p in ex.map(page, offsets):
+        for p in ex.map(lambda n: details(build, n), pages):
             items.extend(p["items"])
     print("downloaded:", len(items), flush=True)
-
-    sample = items[0].get("avatarUrl", "") if items else ""
-    print("edition check (avatar url):", sample, flush=True)
 
     nations, clubs, rows, seen = {}, {}, [], set()
     for it in items:
