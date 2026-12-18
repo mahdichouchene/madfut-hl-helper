@@ -57,6 +57,10 @@ def main():
             continue
         name = clean(it.get("surname")) or clean(it.get("lastname")) or clean(it.get("firstname"))
         rare = it.get("rareflag", -1)
+        same = (name, it.get("rating"), pos, tuple(face[:6]), rare)
+        if same in seen:
+            continue  # the same card listed twice
+        seen.add(same)
         rares[rare] = rares.get(rare, 0) + 1
         rows.append([rid, name, it.get("rating", 0), pos, it.get("nation", -1), it.get("teamid", -1),
                      1 if pos == "GK" else 0] + [int(x) for x in face[:6]] + [rare])
