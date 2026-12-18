@@ -123,6 +123,22 @@ public final class Engine {
         }
     }
 
+    final Map<Integer, String> typeNames = new HashMap<>();
+
+    /** types.tsv: type id, MADFUT type name */
+    public void loadTypeNames(Reader in) throws IOException {
+        BufferedReader br = new BufferedReader(in);
+        String line;
+        while ((line = br.readLine()) != null) {
+            String[] p = line.split("\t");
+            if (p.length < 2) continue;
+            try {
+                typeNames.put(Integer.parseInt(p[0]), p[1].replace('_', ' '));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+    }
+
     /** refs.tsv: kind id fingerprint */
     public void loadRefs(Reader in) throws IOException {
         BufferedReader br = new BufferedReader(in);
@@ -378,7 +394,7 @@ public final class Engine {
     String describeType(TypeInfo t) {
         if (t.rare <= 1) return "normal " + tierName(t.tierMask);
         if (rareCounts.isEmpty()) for (Card c : base) rareCounts.merge(c.rare, 1, Integer::sum);
-        return "special type #" + t.rare + " (" + rareCounts.getOrDefault(t.rare, 0) + " cards)";
+        return typeNames.getOrDefault(t.rare, "special #" + t.rare) + " (" + rareCounts.getOrDefault(t.rare, 0) + " cards)";
     }
 
     static int tierBit(int ovr) {
