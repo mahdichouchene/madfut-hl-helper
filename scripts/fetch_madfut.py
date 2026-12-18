@@ -46,7 +46,17 @@ def face(row):
 
 
 def main():
-    raw = urllib.request.urlopen(urllib.request.Request(URL, headers=UA), timeout=120).read()
+    raw = None
+    for attempt in range(5):  # big file (~50 MB): retry on network errors
+        try:
+            raw = urllib.request.urlopen(urllib.request.Request(URL, headers=UA), timeout=300).read()
+            break
+        except Exception as e:  # noqa: BLE001
+            print(f"  retry {attempt + 1}: {e}", flush=True)
+            import time
+            time.sleep(10 + 20 * attempt)
+    if raw is None:
+        sys.exit("could not download MADFUT's card list")
     doc = json.loads(raw)
     players = conv(doc["fields"]["players"]) if "fields" in doc else doc.get("players", doc)
     if isinstance(players, dict):
