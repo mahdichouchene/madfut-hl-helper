@@ -22,8 +22,12 @@ public final class Engine {
         char kind;
         int id;
         Fingerprint fp;
+        int count = 1; // learned memories: how many reveals agreed
         Ref(char kind, int id, Fingerprint fp) { this.kind = kind; this.id = id; this.fp = fp; }
     }
+
+    /** EA flag / badge match closer than this is trusted over anything learned. */
+    public double clearMatch = 20;
 
     static final class TypeInfo {
         String key;
@@ -166,9 +170,7 @@ public final class Engine {
 
     /** Fingerprint of the card list (ids + types). Learned card-type icons are only valid for the same list. */
     public String dbVersion() {
-        long h = 17;
-        for (Card c : base) h = h * 31 + c.id * 7L + c.rare;
-        return Long.toHexString(h);
+        return "format3"; // bump to make every phone forget its learned icons / fixes once
     }
 
     public void loadLearned(Reader in) throws IOException {
@@ -186,6 +188,7 @@ public final class Engine {
                     case "M": // old setting (gold-only pool), no longer used
                         break;
                     case "O": { // a card corrected from a reveal
+                        if (!sameDb) break; // fixes from the old, too loose matching: forget them
                         Card c = byId.get(Integer.parseInt(p[1]));
                         if (c == null) break;
                         String[] st = p[2].split(",");
@@ -196,9 +199,13 @@ public final class Engine {
                         fixedIds.add(c.id);
                         break;
                     }
-                    case "R":
-                        learnedRefs.add(new Ref(p[1].charAt(0), Integer.parseInt(p[2]), Fingerprint.decode(p[3])));
+                    case "R": {
+                        if (!sameDb) break; // memories from an older version: forget them
+                        Ref ref = new Ref(p[1].charAt(0), Integer.parseInt(p[2]), Fingerprint.decode(p[3]));
+                        if (p.length > 4) ref.count = Integer.parseInt(p[4]);
+                        learnedRefs.add(ref);
                         break;
+                    }
                     case "T": {
                         if (!sameDb) break; // icon memories from another card list: forget them
                         TypeInfo t = new TypeInfo();
@@ -239,7 +246,7 @@ public final class Engine {
 
     public void saveLearned(Writer out) throws IOException {
         out.write("V\t" + dbVersion() + "\n");
-        for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\n");
+        for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\t" + r.count + "\n");
         for (TypeInfo t : types.values()) {
             out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\t" + t.rare + "\t" + t.confirm + "\t" + votes(t) + "\n");
         }
@@ -378,16 +385,21 @@ public final class Engine {
         c.kind = kind;
         c.fp = fp;
         c.dist = Double.MAX_VALUE;
-        for (Ref r : learnedRefs) {
-            if (r.kind != kind) continue;
-            double d = r.fp.distance(fp);
-            if (d < learnedMatch && d < c.dist) { c.dist = d; c.id = r.id; }
-        }
-        if (c.id >= 0) return c;
         for (Ref r : refs) {
             if (r.kind != kind) continue;
             double d = r.fp.distance(fp);
             if (d < c.dist) { c.dist = d; c.id = r.id; }
+        }
+        if (c.dist < clearMatch) return c; // clear match with EA's own picture
+        // otherwise use a memory confirmed by at least 2 reveals (the most confirmed one)
+        Ref best = null;
+        for (Ref r : learnedRefs) {
+            if (r.kind != kind || r.count < 2 || r.fp.distance(fp) >= learnedMatch) continue;
+            if (best == null || r.count > best.count) best = r;
+        }
+        if (best != null) {
+            c.id = best.id;
+            c.dist = best.fp.distance(fp);
         }
         return c;
     }
@@ -494,12 +506,20 @@ public final class Engine {
             o.pool.add(c);
         }
         o.n = o.hi + o.lo;
-        if (o.n == 0 && typeKey != null) {
-            // nothing of this card type fits the other hints: give odds without the card type
-            for (Card c : baseHits) count(o, c, r);
-            for (Card c : customHits) count(o, c, r);
-            o.n = o.hi + o.lo;
-            o.poolNote = "no card of this type fits: odds ignore the card type (less sure)";
+        if (o.n == 0) {
+            // nothing fits all hints: drop the least certain hint (card type, then club, then nation)
+            int[][] tries = {{nation, club}, {nation, -1}, {-1, club}, {-1, -1}};
+            String[] what = {"the card type", "the club", "the nation", "club and nation"};
+            for (int i = 0; i < tries.length && o.n == 0; i++) {
+                if (i == 0 && typeKey == null) continue;
+                if (i > 0 && tries[i][0] == nation && tries[i][1] == club) continue;
+                for (Card c : base) {
+                    if ((c.isSpecial() || c.s[0] >= minBaseOvr) && matches(c, pos, tries[i][0], tries[i][1])) count(o, c, r);
+                }
+                for (Card c : customs) if (matches(c, pos, tries[i][0], tries[i][1])) count(o, c, r);
+                o.n = o.hi + o.lo;
+                if (o.n > 0) o.poolNote = "nothing fits every hint: odds ignore " + what[i] + " (less sure)";
+            }
         }
         if (unknownIcon && o.poolNote.isEmpty()) o.poolNote = "icon not recognised";
         return o;
@@ -549,6 +569,7 @@ public final class Engine {
 
         Card seen = r.revealed;
         Card match = exact(seen);
+        boolean exactMatch = match != null;
         StringBuilder note = new StringBuilder();
         if (match == null) {
             match = closest(seen);
@@ -577,7 +598,7 @@ public final class Engine {
             addCustom(custom);
             return "new card saved (" + customs.size() + " added)";
         }
-        String icons = learnIcons(match);
+        String icons = exactMatch ? learnIcons(match) : ""; // only learn icons from a sure match
         if (note.length() == 0) note.append(name(match)).append(" ✔");
         if (!icons.isEmpty()) note.append("\n").append(icons);
         return note.toString();
@@ -593,8 +614,8 @@ public final class Engine {
     private Card closest(Card seen) {
         int nation = -1, club = -1, rare = -1;
         for (Clue c : lastClues) {
-            if (c.kind == NATION && c.dist < 20) nation = c.id;
-            if (c.kind == CLUB && c.dist < 15) club = c.id;
+            if (c.kind == NATION) nation = c.id;
+            if (c.kind == CLUB) club = c.id;
             if (c.kind == TYPE && c.typeKey != null) {
                 TypeInfo t = types.get(c.typeKey);
                 if (t != null && t.confirm >= 2) rare = t.rare;
@@ -611,7 +632,7 @@ public final class Engine {
                 diff += Math.abs(c.s[i] - seen.s[i]);
             }
             boolean samePos = seen.pos.equals(c.pos);
-            if (eq < 5 || diff > 15 || (!samePos && eq < 6)) continue;
+            if (!samePos || eq < 6 || diff > 4) continue; // one number off by a few points at most
             if (nation >= 0 && c.nation >= 0 && c.nation != nation) continue;
             if (club >= 0 && c.club >= 0 && c.club != club) continue;
             if (rare >= 0 && c.rare >= 0 && c.rare != rare && !(rare <= 1 && c.rare <= 1)) continue;
@@ -696,10 +717,15 @@ public final class Engine {
         return note.toString().trim();
     }
 
-    /** Forget what this icon was thought to be and remember the right answer. */
+    /** One more reveal says this icon is (kind, id): count it. */
     private void replaceRef(char kind, int id, Fingerprint fp) {
         if (id < 0) return;
-        learnedRefs.removeIf(r -> r.fp.distance(fp) < learnedMatch);
+        for (Ref r : learnedRefs) {
+            if (r.kind == kind && r.id == id && r.fp.distance(fp) < learnedMatch) {
+                r.count++;
+                return;
+            }
+        }
         learnedRefs.add(new Ref(kind, id, fp));
     }
 
