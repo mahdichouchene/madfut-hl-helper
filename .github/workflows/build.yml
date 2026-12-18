@@ -28,6 +28,10 @@ jobs:
           pip install pillow
           python scripts/fetch_db.py app/src/main/assets refimg
 
+      - name: Probe (debug)
+        continue-on-error: true
+        run: python scripts/probe.py
+
       - name: Spot-check cards
         run: grep -P "\t(Beier|Truffert|Mayulu|Salah)\t" app/src/main/assets/cards.tsv || true
 
