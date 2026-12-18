@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+refimg/
+app/src/main/assets/*.tsv

@@ -1,0 +1,456 @@
+package com.mahdi.hlhelper.core;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Card database + learning + odds. No Android code here.
+ */
+public final class Engine {
+
+    /** Hint icon kinds. */
+    public static final char NATION = 'N', CLUB = 'C', TYPE = 'T';
+
+    static final class Ref {
+        char kind;
+        int id;
+        Fingerprint fp;
+        Ref(char kind, int id, Fingerprint fp) { this.kind = kind; this.id = id; this.fp = fp; }
+    }
+
+    static final class TypeInfo {
+        String key;
+        Fingerprint fp;
+        int base, custom;
+        int tierMask; // bit0 bronze, bit1 silver, bit2 gold, for base cards seen with this icon
+    }
+
+    /** A hint after the icon was recognised. */
+    public static final class Clue {
+        public char kind;     // 'P' position, N, C, T
+        public String pos;
+        public int id = -1;   // nation / club id
+        public String typeKey;
+        public Fingerprint fp;
+        public double dist;
+    }
+
+    public static final class Odds {
+        public int slot, value, n, hi, lo;
+        public List<Clue> clues = new ArrayList<>();
+        public String poolNote = "";
+        public List<Card> pool = new ArrayList<>();
+    }
+
+    // ---- data ----
+    final List<Card> base = new ArrayList<>();
+    final Map<String, List<Card>> baseByFace = new HashMap<>();
+    final Map<Integer, String> nations = new HashMap<>(), clubs = new HashMap<>();
+    final List<Ref> refs = new ArrayList<>();
+    final List<Ref> learnedRefs = new ArrayList<>();
+    final Map<String, TypeInfo> types = new HashMap<>();
+    final List<Card> customs = new ArrayList<>();
+    final Map<String, Card> customByFace = new HashMap<>();
+    public boolean dirty;
+
+    // thresholds (tuned on screenshots; real EA images may need adjustment)
+    public double refMatch = 34, learnedMatch = 22, typeMatch = 22;
+
+    // last question, used to learn when the answer is revealed
+    private List<Clue> lastClues;
+    private Card lastCurrent;
+    private String learnedFor;
+
+    public int baseCount() { return base.size(); }
+    public int customCount() { return customs.size(); }
+    public int typeCount() { return types.size(); }
+    public int refCount() { return refs.size(); }
+
+    // ---------------- loading ----------------
+
+    /** cards.tsv: id name ovr pos nation club gk s1..s6 */
+    public void loadCards(Reader in) throws IOException {
+        BufferedReader br = new BufferedReader(in);
+        String line;
+        while ((line = br.readLine()) != null) {
+            String[] p = line.split("\t");
+            if (p.length < 13 || p[0].equals("id")) continue;
+            try {
+                Card c = new Card();
+                c.name = p[1];
+                c.s[0] = Integer.parseInt(p[2]);
+                c.pos = p[3];
+                c.nation = Integer.parseInt(p[4]);
+                c.club = Integer.parseInt(p[5]);
+                for (int i = 0; i < 6; i++) c.s[i + 1] = Integer.parseInt(p[7 + i]);
+                base.add(c);
+                baseByFace.computeIfAbsent(c.faceKey(), k -> new ArrayList<>()).add(c);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+    }
+
+    /** nations.tsv / clubs.tsv: id name */
+    public void loadNames(Reader in, boolean nation) throws IOException {
+        BufferedReader br = new BufferedReader(in);
+        String line;
+        while ((line = br.readLine()) != null) {
+            String[] p = line.split("\t");
+            if (p.length < 2) continue;
+            try {
+                (nation ? nations : clubs).put(Integer.parseInt(p[0]), p[1]);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+    }
+
+    /** refs.tsv: kind id fingerprint */
+    public void loadRefs(Reader in) throws IOException {
+        BufferedReader br = new BufferedReader(in);
+        String line;
+        while ((line = br.readLine()) != null) {
+            String[] p = line.split("\t");
+            if (p.length < 3) continue;
+            try {
+                refs.add(new Ref(p[0].charAt(0), Integer.parseInt(p[1]), Fingerprint.decode(p[2])));
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    // ---------------- learned state ----------------
+
+    public void loadLearned(Reader in) throws IOException {
+        BufferedReader br = new BufferedReader(in);
+        String line;
+        while ((line = br.readLine()) != null) {
+            String[] p = line.split("\t");
+            try {
+                switch (p[0]) {
+                    case "R":
+                        learnedRefs.add(new Ref(p[1].charAt(0), Integer.parseInt(p[2]), Fingerprint.decode(p[3])));
+                        break;
+                    case "T": {
+                        TypeInfo t = new TypeInfo();
+                        t.key = p[1];
+                        t.base = Integer.parseInt(p[2]);
+                        t.custom = Integer.parseInt(p[3]);
+                        t.tierMask = Integer.parseInt(p[4]);
+                        t.fp = Fingerprint.decode(p[5]);
+                        types.put(t.key, t);
+                        break;
+                    }
+                    case "C": {
+                        Card c = new Card();
+                        c.custom = true;
+                        c.name = p[1];
+                        c.pos = p[2];
+                        c.nation = Integer.parseInt(p[3]);
+                        c.club = Integer.parseInt(p[4]);
+                        c.typeKey = p[5].equals("-") ? null : p[5];
+                        String[] st = p[6].split(",");
+                        for (int i = 0; i < 7; i++) c.s[i] = Integer.parseInt(st[i]);
+                        addCustom(c);
+                        break;
+                    }
+                    default:
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    public void saveLearned(Writer out) throws IOException {
+        for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\n");
+        for (TypeInfo t : types.values()) {
+            out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\n");
+        }
+        for (Card c : customs) {
+            StringBuilder st = new StringBuilder();
+            for (int i = 0; i < 7; i++) st.append(i == 0 ? "" : ",").append(c.s[i]);
+            out.write("C\t" + (c.name == null ? "special" : c.name) + "\t" + c.pos + "\t" + c.nation + "\t"
+                    + c.club + "\t" + (c.typeKey == null ? "-" : c.typeKey) + "\t" + st + "\n");
+        }
+        dirty = false;
+    }
+
+    private void addCustom(Card c) {
+        Card old = customByFace.get(c.faceKey());
+        if (old != null) {
+            if (old.typeKey == null) old.typeKey = c.typeKey;
+            if (old.nation < 0) old.nation = c.nation;
+            if (old.club < 0) old.club = c.club;
+            return;
+        }
+        customs.add(c);
+        customByFace.put(c.faceKey(), c);
+    }
+
+    // ---------------- recognising hints ----------------
+
+    public Clue classify(ScreenParser.Hint h) {
+        Clue c = new Clue();
+        if (h.pos != null) {
+            c.kind = 'P';
+            c.pos = h.pos;
+            return c;
+        }
+        c.fp = h.fp;
+        // 1) icons already confirmed while playing
+        Ref best = null;
+        double bd = Double.MAX_VALUE;
+        for (Ref r : learnedRefs) {
+            double d = r.fp.distance(h.fp);
+            if (d < bd) { bd = d; best = r; }
+        }
+        if (best != null && bd < learnedMatch) {
+            c.kind = best.kind;
+            c.id = best.id;
+            c.dist = bd;
+            return c;
+        }
+        // 2) known card-type icons
+        TypeInfo bt = null;
+        double btd = Double.MAX_VALUE;
+        for (TypeInfo t : types.values()) {
+            double d = t.fp.distance(h.fp);
+            if (d < btd) { btd = d; bt = t; }
+        }
+        // 3) EA flags and badges
+        Ref br = null;
+        double brd = Double.MAX_VALUE;
+        for (Ref r : refs) {
+            double d = r.fp.distance(h.fp);
+            if (d < brd) { brd = d; br = r; }
+        }
+        if (bt != null && btd < typeMatch && btd <= brd) {
+            c.kind = TYPE;
+            c.typeKey = bt.key;
+            c.dist = btd;
+            return c;
+        }
+        if (br != null && brd < refMatch) {
+            c.kind = br.kind;
+            c.id = br.id;
+            c.dist = brd;
+            return c;
+        }
+        // unknown icon: most likely a card-type icon (they are not flags or badges)
+        c.kind = TYPE;
+        c.dist = btd;
+        if (bt != null && btd < typeMatch) {
+            c.typeKey = bt.key;
+        } else {
+            TypeInfo t = new TypeInfo();
+            t.key = "T" + (types.size() + 1);
+            while (types.containsKey(t.key)) t.key = t.key + "x";
+            t.fp = h.fp;
+            types.put(t.key, t);
+            dirty = true;
+            c.typeKey = t.key;
+        }
+        return c;
+    }
+
+    static int tierBit(int ovr) {
+        return ovr >= 75 ? 4 : ovr >= 65 ? 2 : 1;
+    }
+
+    // ---------------- odds ----------------
+
+    public Odds question(ScreenParser.Read r) {
+        Odds o = new Odds();
+        o.slot = r.slot;
+        o.value = r.current.s[r.slot];
+        String pos = null, typeKey = null;
+        int nation = -1, club = -1;
+        boolean unknownIcon = false;
+        for (ScreenParser.Hint h : r.hints) {
+            Clue c = classify(h);
+            o.clues.add(c);
+            if (c.kind == 'P') pos = c.pos;
+            else if (c.kind == NATION) nation = c.id;
+            else if (c.kind == CLUB) club = c.id;
+            else if (c.kind == TYPE) typeKey = c.typeKey;
+        }
+        lastClues = o.clues;
+        lastCurrent = r.current;
+
+        List<Card> baseHits = new ArrayList<>(), customHits = new ArrayList<>();
+        for (Card c : base) if (matches(c, pos, nation, club)) baseHits.add(c);
+        for (Card c : customs) if (matches(c, pos, nation, club)) customHits.add(c);
+
+        List<Card> pool = new ArrayList<>();
+        if (typeKey != null) {
+            TypeInfo t = types.get(typeKey);
+            List<Card> typed = new ArrayList<>();
+            for (Card c : customHits) if (typeKey.equals(c.typeKey)) typed.add(c);
+            if (t != null && t.base > 0 && t.base >= 2 * t.custom) {
+                for (Card c : baseHits) if ((tierBit(c.s[0]) & t.tierMask) != 0) pool.add(c);
+                pool.addAll(typed);
+                o.poolNote = "base cards (" + tierName(t.tierMask) + ")";
+            } else if (!typed.isEmpty()) {
+                pool.addAll(typed);
+                o.poolNote = "special type " + typeKey + ", learned " + typed.size();
+            } else {
+                pool.addAll(baseHits);
+                pool.addAll(customHits);
+                o.poolNote = "new card type " + typeKey + " (not learned yet)";
+                unknownIcon = true;
+            }
+        } else {
+            pool.addAll(baseHits);
+            pool.addAll(customHits);
+        }
+        for (Card c : pool) {
+            if (c.sameFace(r.current)) continue;
+            int v = c.s[r.slot];
+            if (v > o.value) o.hi++;
+            else if (v < o.value) o.lo++;
+            else continue;
+            o.pool.add(c);
+        }
+        o.n = o.hi + o.lo;
+        if (unknownIcon && o.poolNote.isEmpty()) o.poolNote = "icon not recognised";
+        return o;
+    }
+
+    private static boolean matches(Card c, String pos, int nation, int club) {
+        if (pos != null && !pos.equals(c.pos)) return false;
+        if (nation >= 0 && c.nation != nation) return false;
+        if (club >= 0 && c.club != club) return false;
+        return true;
+    }
+
+    static String tierName(int mask) {
+        StringBuilder b = new StringBuilder();
+        if ((mask & 4) != 0) b.append("gold");
+        if ((mask & 2) != 0) b.append(b.length() > 0 ? "/" : "").append("silver");
+        if ((mask & 1) != 0) b.append(b.length() > 0 ? "/" : "").append("bronze");
+        return b.length() == 0 ? "?" : b.toString();
+    }
+
+    // ---------------- learning from the reveal ----------------
+
+    /** Call on a CORRECT / WRONG screen. Returns a short note of what was learned, or null. */
+    public String reveal(ScreenParser.Read r) {
+        if (lastClues == null || r.revealed == null) return null;
+        String key = r.revealed.faceKey() + "|" + (lastCurrent == null ? "" : lastCurrent.faceKey());
+        if (key.equals(learnedFor)) return null;
+        if (r.revealedPrev != null && lastCurrent != null && !r.revealedPrev.sameFace(lastCurrent)) return null;
+        learnedFor = key;
+        dirty = true;
+
+        Card card = r.revealed;
+        List<Card> hits = baseByFace.get(card.faceKey());
+        Card baseCard = hits == null || hits.isEmpty() ? null : hits.get(0);
+
+        if (baseCard != null) {
+            for (Clue c : lastClues) {
+                if (c.kind == 'P' || c.fp == null) continue;
+                // which of the card's attributes does this icon show?
+                double dn = refDist(NATION, baseCard.nation, c.fp);
+                double dc = refDist(CLUB, baseCard.club, c.fp);
+                if (c.kind == NATION && c.id == baseCard.nation) continue;
+                if (c.kind == CLUB && c.id == baseCard.club) continue;
+                if (dn < 70 && dn <= dc) {
+                    learnedRefs.add(new Ref(NATION, baseCard.nation, c.fp));
+                } else if (dc < 70) {
+                    learnedRefs.add(new Ref(CLUB, baseCard.club, c.fp));
+                } else {
+                    TypeInfo t = typeFor(c);
+                    t.base++;
+                    t.tierMask |= tierBit(baseCard.s[0]);
+                }
+            }
+            return "base: " + baseCard.name;
+        }
+
+        Card custom = new Card();
+        custom.custom = true;
+        custom.name = "special";
+        System.arraycopy(card.s, 0, custom.s, 0, 7);
+        custom.pos = card.pos;
+        for (Clue c : lastClues) {
+            if (c.kind == NATION) custom.nation = c.id;
+            else if (c.kind == CLUB) custom.club = c.id;
+            else if (c.kind == TYPE) {
+                TypeInfo t = typeFor(c);
+                t.custom++;
+                custom.typeKey = t.key;
+            }
+        }
+        addCustom(custom);
+        return "special saved (" + customs.size() + ")";
+    }
+
+    private TypeInfo typeFor(Clue c) {
+        if (c.typeKey != null && types.containsKey(c.typeKey)) return types.get(c.typeKey);
+        TypeInfo t = new TypeInfo();
+        t.key = "T" + (types.size() + 1);
+        while (types.containsKey(t.key)) t.key = t.key + "x";
+        t.fp = c.fp;
+        types.put(t.key, t);
+        c.typeKey = t.key;
+        return t;
+    }
+
+    private double refDist(char kind, int id, Fingerprint fp) {
+        double best = Double.MAX_VALUE;
+        for (Ref r : refs) if (r.kind == kind && r.id == id) best = Math.min(best, r.fp.distance(fp));
+        return best;
+    }
+
+    // ---------------- text for the overlay ----------------
+
+    public String describe(Clue c) {
+        switch (c.kind) {
+            case 'P': return c.pos;
+            case NATION: return nations.getOrDefault(c.id, "nation " + c.id);
+            case CLUB: return clubs.getOrDefault(c.id, "club " + c.id);
+            default: {
+                TypeInfo t = c.typeKey == null ? null : types.get(c.typeKey);
+                if (t != null && t.base > 0 && t.base >= 2 * t.custom) return "type " + tierName(t.tierMask);
+                return "type " + c.typeKey;
+            }
+        }
+    }
+
+    public String format(Odds o, boolean details) {
+        String stat = Card.LABELS[o.slot];
+        StringBuilder b = new StringBuilder();
+        if (o.n == 0) {
+            b.append(stat).append(' ').append(o.value).append(": no matching cards yet");
+        } else {
+            boolean higher = o.hi >= o.lo;
+            int pct = Math.round(100f * Math.max(o.hi, o.lo) / o.n);
+            b.append(higher ? "▲ HIGHER " : "▼ LOWER ").append(pct).append('%')
+                    .append("  (").append(Math.max(o.hi, o.lo)).append('/').append(o.n).append(')');
+            b.append("\n").append(stat).append(' ').append(o.value);
+            if (pct < 60 && o.n >= 3) b.append(" · close call: SKIP?");
+            if (o.n < 5) b.append(" · few cards");
+        }
+        b.append("\n");
+        for (int i = 0; i < o.clues.size(); i++) b.append(i == 0 ? "" : " · ").append(describe(o.clues.get(i)));
+        if (!o.poolNote.isEmpty()) b.append("\n").append(o.poolNote);
+        if (details && !o.pool.isEmpty()) {
+            List<Card> sorted = new ArrayList<>(o.pool);
+            sorted.sort((x, y) -> y.s[o.slot] - x.s[o.slot]);
+            b.append("\n");
+            int shown = 0;
+            for (Card c : sorted) {
+                if (shown++ >= 12) { b.append("\n…").append(sorted.size() - 12).append(" more"); break; }
+                b.append(String.format(Locale.ROOT, "\n%2d  %s (%d %s)", c.s[o.slot],
+                        c.name == null ? "?" : c.name, c.s[0], c.pos));
+            }
+        }
+        return b.toString();
+    }
+}
