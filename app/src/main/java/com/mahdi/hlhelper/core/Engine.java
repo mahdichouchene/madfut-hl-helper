@@ -28,6 +28,8 @@ public final class Engine {
 
     /** EA flag / badge match closer than this is trusted over anything learned. */
     public double clearMatch = 20;
+    /** No EA flag / badge closer than this: the icon is not recognised. */
+    public double poorMatch = 40;
 
     static final class TypeInfo {
         String key;
@@ -357,6 +359,7 @@ public final class Engine {
         List<Clue> out = new ArrayList<>();
         List<ScreenParser.Hint> square = new ArrayList<>();
         for (ScreenParser.Hint h : hints) if (h.pos == null && !looksLikeFlag(h.fp)) square.add(h);
+        boolean firstIcon = true;
         for (ScreenParser.Hint h : hints) {
             Clue c;
             if (h.pos != null) {
@@ -364,7 +367,11 @@ public final class Engine {
                 c.kind = 'P';
                 c.pos = h.pos;
             } else if (looksLikeFlag(h.fp)) {
-                c = match(h.fp, NATION);
+                // wide icon: a flag, unless it does not really look like any flag (e.g. Hall of Fut icon)
+                TypeInfo t = nearestType(h.fp);
+                boolean knownType = t != null && t.fp.distance(h.fp) < typeMatch;
+                c = knownType ? typeClue(h.fp) : match(h.fp, NATION);
+                if (c.kind == NATION && c.id < 0 && firstIcon) c = typeClue(h.fp);
             } else if (square.size() >= 2) {
                 c = square.indexOf(h) == 0 ? typeClue(h.fp) : match(h.fp, CLUB);
             } else {
@@ -372,9 +379,10 @@ public final class Engine {
                 Clue club = match(h.fp, CLUB);
                 TypeInfo t = nearestType(h.fp);
                 boolean knownType = t != null && t.fp.distance(h.fp) < typeMatch;
-                if (!knownType && club.dist < refMatch) c = club;
+                if (!knownType && club.id >= 0 && club.dist < refMatch) c = club;
                 else c = typeClue(h.fp);
             }
+            if (h.pos == null) firstIcon = false;
             out.add(c);
         }
         return out;
@@ -391,15 +399,19 @@ public final class Engine {
             if (d < c.dist) { c.dist = d; c.id = r.id; }
         }
         if (c.dist < clearMatch) return c; // clear match with EA's own picture
-        // otherwise use a memory confirmed by at least 2 reveals (the most confirmed one)
+        // otherwise use a learned memory: 2 agreeing reveals, or 1 when EA's pictures don't match at all
+        boolean eaPoor = c.dist >= poorMatch;
         Ref best = null;
         for (Ref r : learnedRefs) {
-            if (r.kind != kind || r.count < 2 || r.fp.distance(fp) >= learnedMatch) continue;
+            if (r.kind != kind || r.fp.distance(fp) >= learnedMatch) continue;
+            if (r.count < 2 && !eaPoor) continue;
             if (best == null || r.count > best.count) best = r;
         }
         if (best != null) {
             c.id = best.id;
             c.dist = best.fp.distance(fp);
+        } else if (eaPoor) {
+            c.id = -1; // nothing really looks like it: don't guess (MADFUT's own badge art, etc.)
         }
         return c;
     }
@@ -691,7 +703,7 @@ public final class Engine {
                 continue;
             }
             double dc = refDist(CLUB, card.club, c.fp);
-            boolean isClub = c.kind == CLUB ? (c.id == card.club || dc < 60) : dc < 40;
+            boolean isClub = c.kind == CLUB || dc < 40;
             if (isClub) {
                 if (c.id != card.club) replaceRef(CLUB, card.club, c.fp);
                 continue;
@@ -751,8 +763,8 @@ public final class Engine {
     public String describe(Clue c) {
         switch (c.kind) {
             case 'P': return c.pos;
-            case NATION: return nations.getOrDefault(c.id, "nation " + c.id);
-            case CLUB: return clubs.getOrDefault(c.id, "club " + c.id);
+            case NATION: return c.id < 0 ? "nation ?" : nations.getOrDefault(c.id, "nation " + c.id);
+            case CLUB: return c.id < 0 ? "club ?" : clubs.getOrDefault(c.id, "club " + c.id);
             default: {
                 TypeInfo t = c.typeKey == null ? null : types.get(c.typeKey);
                 if (t == null) return "type ?";
