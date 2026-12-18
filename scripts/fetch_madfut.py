@@ -65,7 +65,7 @@ def main():
             rid = p.get("itemId") or p.get("baseId") or 0
             rows.append([int(rid), str(p.get("name", "")).replace("\t", " "), int(p["rating"]), pos,
                          int(p.get("nationId", -1)), int(p.get("clubId", -1)), 1 if pos == "GK" else 0]
-                        + stats + [t, 0 if p.get("man", True) else 1])
+                        + stats + [t, 0 if p.get("man", True) else 1, int(p.get("leagueId", -1) or -1)])
         except (KeyError, TypeError, ValueError):
             continue
     if len(rows) < 15000:
@@ -85,6 +85,12 @@ def main():
             old.append(r)
 
     known = {face(r): r for r in rows}
+    # league of each club, from MADFUT's own cards (used for cards from the other sources)
+    votes_l = collections.defaultdict(collections.Counter)
+    for r in rows:
+        if r[15] != -1:
+            votes_l[str(r[5])][r[15]] += 1
+    club_league_id = {k: c.most_common(1)[0][0] for k, c in votes_l.items()}
     # rename other sources' types to the MADFUT type they match
     votes = collections.defaultdict(collections.Counter)
     for r in old:
@@ -108,16 +114,31 @@ def main():
             continue
         if t not in names:
             names[t] = f"promo #{t}"
-        row = [r[0], r[1], int(r[2]), r[3], r[4], r[5], r[6]] + r[7:13] + [t, r[14]]
+        row = [r[0], r[1], int(r[2]), r[3], r[4], r[5], r[6]] + r[7:13] + [t, r[14], club_league_id.get(str(r[5]), -1)]
         rows.append(row)
         known[face(row)] = row
         added += 1
     print("extra promo cards from FUT Mind:", added, " renamed types:", rename, flush=True)
 
     with open(path, "w", encoding="utf-8") as f:
-        f.write("id\tname\tovr\tpos\tnation\tclub\tgk\ts1\ts2\ts3\ts4\ts5\ts6\trare\tgender\n")
+        f.write("id\tname\tovr\tpos\tnation\tclub\tgk\ts1\ts2\ts3\ts4\ts5\ts6\trare\tgender\tleague\n")
         for r in rows:
             f.write("\t".join(str(x) for x in r) + "\n")
+    # league names: from EA's club -> league names
+    names_l = {}
+    try:
+        with open(os.path.join(OUT, "club_league.tsv"), encoding="utf-8") as f:
+            cl = dict(line.rstrip("\n").split("\t", 1) for line in f if "\t" in line)
+        lv = collections.defaultdict(collections.Counter)
+        for r in rows:
+            if r[15] != -1 and str(r[5]) in cl:
+                lv[r[15]][cl[str(r[5])]] += 1
+        names_l = {k: c.most_common(1)[0][0] for k, c in lv.items()}
+    except OSError:
+        pass
+    with open(os.path.join(OUT, "leagues.tsv"), "w", encoding="utf-8") as f:
+        for k in sorted({r[15] for r in rows if r[15] != -1}):
+            f.write(f"{k}\t{names_l.get(k, 'league ' + str(k))}\n")
     with open(os.path.join(OUT, "types.tsv"), "w", encoding="utf-8") as f:
         for t, n in sorted(names.items()):
             f.write(f"{t}\t{n}\n")

@@ -144,6 +144,10 @@ public class CaptureService extends Service {
             } catch (Exception ignored) {
             }
             try {
+                engine.loadLeagueNames(asset("leagues.tsv"));
+            } catch (Exception ignored) {
+            }
+            try {
                 engine.loadTypeNames(asset("extra_types.tsv"));
             } catch (Exception ignored) {
             }

@@ -78,6 +78,7 @@ def main():
     print("downloaded:", len(items), flush=True)
 
     nations, clubs, rows, seen = {}, {}, [], set()
+    club_league = {}
     for it in items:
         if (it.get("gender") or {}).get("id", 0) != 0:
             continue  # women's players
@@ -99,6 +100,8 @@ def main():
             nations[nid] = (clean(nat.get("label")), nat.get("imageUrl"))
         if tid != -1:
             clubs[tid] = (clean(team.get("label")), team.get("imageUrl"))
+            if it.get("leagueName"):
+                club_league[tid] = clean(it.get("leagueName"))
         name = clean(it.get("commonName")) or clean(it.get("lastName")) or clean(it.get("firstName"))
         rows.append([pid, name, it.get("overallRating", 0), pos, nid, tid, 1 if pos == "GK" else 0] + face)
 
@@ -110,6 +113,9 @@ def main():
         with open(os.path.join(OUT, fname), "w", encoding="utf-8") as f:
             for k, (label, _) in sorted(d.items()):
                 f.write(f"{k}\t{label}\n")
+    with open(os.path.join(OUT, "club_league.tsv"), "w", encoding="utf-8") as f:
+        for k, v in sorted(club_league.items()):
+            f.write(f"{k}\t{v}\n")
     print(f"cards: {len(rows)}  nations: {len(nations)}  clubs: {len(clubs)}", flush=True)
 
     jobs = [("N", k, u) for k, (_, u) in nations.items() if u] + [("C", k, u) for k, (_, u) in clubs.items() if u]

@@ -12,7 +12,8 @@ public class BuildRefs {
         File dir = new File(args[0]);
         File[] files = dir.listFiles((d, n) -> n.endsWith(".png"));
         int ok = 0, bad = 0;
-        try (PrintWriter out = new PrintWriter(new File(args[1]), StandardCharsets.UTF_8)) {
+        boolean append = args.length > 2 && args[2].equals("append");
+        try (PrintWriter out = new PrintWriter(new java.io.FileWriter(new File(args[1]), StandardCharsets.UTF_8, append))) {
             if (files != null) {
                 for (File f : files) {
                     String n = f.getName();

@@ -16,7 +16,7 @@ import java.util.Map;
 public final class Engine {
 
     /** Hint icon kinds. */
-    public static final char NATION = 'N', CLUB = 'C', TYPE = 'T';
+    public static final char NATION = 'N', CLUB = 'C', TYPE = 'T', LEAGUE = 'L', UNKNOWN = '?';
 
     static final class Ref {
         char kind;
@@ -38,6 +38,7 @@ public final class Engine {
         int tierMask; // bit0 bronze, bit1 silver, bit2 gold, for base cards seen with this icon
         int rare = -1; // card type (rareflag) this icon stands for, once a revealed card told us
         int confirm;   // how many revealed cards agreed with 'rare'
+        boolean fixed; // known from MADFUT's own picture of this card type: never relearned
         final Map<Integer, Integer> votes = new HashMap<>(); // card type -> revealed cards of that type
     }
 
@@ -69,7 +70,7 @@ public final class Engine {
     // ---- data ----
     final List<Card> base = new ArrayList<>();
     final Map<String, List<Card>> baseByFace = new HashMap<>();
-    final Map<Integer, String> nations = new HashMap<>(), clubs = new HashMap<>();
+    final Map<Integer, String> nations = new HashMap<>(), clubs = new HashMap<>(), leagues = new HashMap<>();
     final List<Ref> refs = new ArrayList<>();
     final List<Ref> learnedRefs = new ArrayList<>();
     final Map<String, TypeInfo> types = new HashMap<>();
@@ -116,9 +117,24 @@ public final class Engine {
                 c.club = Integer.parseInt(p[5]);
                 for (int i = 0; i < 6; i++) c.s[i + 1] = Integer.parseInt(p[7 + i]);
                 if (p.length > 13) c.rare = Integer.parseInt(p[13].trim());
+                if (p.length > 15) c.league = Integer.parseInt(p[15].trim());
                 base.add(c);
                 baseByFace.computeIfAbsent(c.faceKey(), k -> new ArrayList<>()).add(c);
                 if (c.id > 0) byId.put(c.id, c);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+    }
+
+    /** leagues.tsv: id name */
+    public void loadLeagueNames(Reader in) throws IOException {
+        BufferedReader br = new BufferedReader(in);
+        String line;
+        while ((line = br.readLine()) != null) {
+            String[] p = line.split("\t");
+            if (p.length < 2) continue;
+            try {
+                leagues.put(Integer.parseInt(p[0]), p[1]);
             } catch (NumberFormatException ignored) {
             }
         }
@@ -172,7 +188,7 @@ public final class Engine {
 
     /** Fingerprint of the card list (ids + types). Learned card-type icons are only valid for the same list. */
     public String dbVersion() {
-        return "format3"; // bump to make every phone forget its learned icons / fixes once
+        return "format4"; // bump to make every phone forget its learned icons / fixes once
     }
 
     public void loadLearned(Reader in) throws IOException {
@@ -189,6 +205,19 @@ public final class Engine {
                         break;
                     case "M": // old setting (gold-only pool), no longer used
                         break;
+                    case "U": {
+                        if (!sameDb) break;
+                        Unknown u = new Unknown();
+                        u.fp = Fingerprint.decode(p[1]);
+                        if (p.length > 2 && !p[2].equals("-")) {
+                            for (String kv : p[2].split(",")) {
+                                int i = kv.lastIndexOf('=');
+                                u.votes.put(kv.substring(0, i), Integer.parseInt(kv.substring(i + 1)));
+                            }
+                        }
+                        unknowns.add(u);
+                        break;
+                    }
                     case "O": { // a card corrected from a reveal
                         if (!sameDb) break; // fixes from the old, too loose matching: forget them
                         Card c = byId.get(Integer.parseInt(p[1]));
@@ -212,6 +241,7 @@ public final class Engine {
                         if (!sameDb) break; // icon memories from another card list: forget them
                         TypeInfo t = new TypeInfo();
                         t.key = p[1];
+                        t.fixed = t.key.startsWith("R");
                         t.base = Integer.parseInt(p[2]);
                         t.custom = Integer.parseInt(p[3]);
                         t.tierMask = Integer.parseInt(p[4]);
@@ -251,6 +281,11 @@ public final class Engine {
         for (Ref r : learnedRefs) out.write("R\t" + r.kind + "\t" + r.id + "\t" + r.fp.encode() + "\t" + r.count + "\n");
         for (TypeInfo t : types.values()) {
             out.write("T\t" + t.key + "\t" + t.base + "\t" + t.custom + "\t" + t.tierMask + "\t" + t.fp.encode() + "\t" + t.rare + "\t" + t.confirm + "\t" + votes(t) + "\n");
+        }
+        for (Unknown u : unknowns) {
+            StringBuilder v = new StringBuilder();
+            for (Map.Entry<String, Integer> e : u.votes.entrySet()) v.append(v.length() > 0 ? "," : "").append(e.getKey()).append('=').append(e.getValue());
+            out.write("U\t" + u.fp.encode() + "\t" + (v.length() == 0 ? "-" : v) + "\n");
         }
         for (int id : fixedIds) {
             Card c = byId.get(id);
@@ -355,37 +390,128 @@ public final class Engine {
      * MADFUT always lists the hints in the same order: card type, club, nation, position
      * (any of them can be missing). Use that order plus the icon shape to decide what each icon is.
      */
+    /** Icons nothing could name yet, with what the revealed cards said they were ("N:18", "L:13", ...). */
+    static final class Unknown {
+        Fingerprint fp;
+        final Map<String, Integer> votes = new HashMap<>();
+    }
+
+    final List<Unknown> unknowns = new ArrayList<>();
+
+    /** Each icon is compared with every flag, club badge, league logo and card type: the best real match wins. */
     public List<Clue> classifyAll(List<ScreenParser.Hint> hints) {
         List<Clue> out = new ArrayList<>();
-        List<ScreenParser.Hint> square = new ArrayList<>();
-        for (ScreenParser.Hint h : hints) if (h.pos == null && !looksLikeFlag(h.fp)) square.add(h);
-        boolean firstIcon = true;
         for (ScreenParser.Hint h : hints) {
-            Clue c;
             if (h.pos != null) {
-                c = new Clue();
+                Clue c = new Clue();
                 c.kind = 'P';
                 c.pos = h.pos;
-            } else if (looksLikeFlag(h.fp)) {
-                // wide icon: a flag, unless it does not really look like any flag (e.g. Hall of Fut icon)
-                TypeInfo t = nearestType(h.fp);
-                boolean knownType = t != null && t.fp.distance(h.fp) < typeMatch;
-                c = knownType ? typeClue(h.fp) : match(h.fp, NATION);
-                if (c.kind == NATION && c.id < 0 && firstIcon) c = typeClue(h.fp);
-            } else if (square.size() >= 2) {
-                c = square.indexOf(h) == 0 ? typeClue(h.fp) : match(h.fp, CLUB);
+                out.add(c);
             } else {
-                // a single square icon: club badge or card type
-                Clue club = match(h.fp, CLUB);
-                TypeInfo t = nearestType(h.fp);
-                boolean knownType = t != null && t.fp.distance(h.fp) < typeMatch;
-                if (!knownType && club.id >= 0 && club.dist < refMatch) c = club;
-                else c = typeClue(h.fp);
+                out.add(classifyIcon(h.fp));
             }
-            if (h.pos == null) firstIcon = false;
-            out.add(c);
         }
         return out;
+    }
+
+    Clue classifyIcon(Fingerprint fp) {
+        // 1) MADFUT's / EA's own pictures
+        Ref best = null;
+        double bd = Double.MAX_VALUE;
+        for (Ref r : refs) {
+            double d = r.fp.distance(fp);
+            if (d < bd) { bd = d; best = r; }
+        }
+        if (best != null && bd < clearMatch) return fromRef(best.kind, best.id, bd, fp);
+        boolean poor = bd >= poorMatch;
+        // 2) what reveals taught (2 agreeing reveals, or 1 when no picture looks like it)
+        Ref lb = null;
+        for (Ref r : learnedRefs) {
+            if (r.fp.distance(fp) >= learnedMatch || (r.count < 2 && !poor)) continue;
+            if (lb == null || r.count > lb.count) lb = r;
+        }
+        if (lb != null) return fromRef(lb.kind, lb.id, lb.fp.distance(fp), fp);
+        Unknown u = nearestUnknown(fp);
+        if (u != null) {
+            String key = decided(u);
+            if (key != null) {
+                return fromRef(key.charAt(0), Integer.parseInt(key.substring(2)), u.fp.distance(fp), fp);
+            }
+        }
+        if (!poor) return fromRef(best.kind, best.id, bd, fp);
+        // 3) not recognised: no filter on this hint, learn it from the reveal
+        Clue c = new Clue();
+        c.kind = UNKNOWN;
+        c.fp = fp;
+        c.dist = bd;
+        return c;
+    }
+
+    private Clue fromRef(char kind, int id, double dist, Fingerprint fp) {
+        Clue c = new Clue();
+        c.fp = fp;
+        c.dist = dist;
+        if (kind == TYPE) {
+            String key = "R" + id;
+            TypeInfo t = types.get(key);
+            if (t == null) {
+                t = new TypeInfo();
+                t.key = key;
+                t.fp = fp;
+                t.rare = id >= 0 ? id : 0;
+                t.tierMask = id >= 0 ? 0 : -id;
+                types.put(key, t);
+            }
+            t.fixed = true;
+            c.kind = TYPE;
+            c.typeKey = key;
+        } else {
+            c.kind = kind;
+            c.id = id;
+        }
+        return c;
+    }
+
+    private Unknown nearestUnknown(Fingerprint fp) {
+        Unknown best = null;
+        double bd = learnedMatch;
+        for (Unknown u : unknowns) {
+            double d = u.fp.distance(fp);
+            if (d < bd) { bd = d; best = u; }
+        }
+        return best;
+    }
+
+    /** The answer the reveals agree on: seen at least twice and more often than anything else. */
+    private static String decided(Unknown u) {
+        String top = null;
+        int n1 = 0, n2 = 0;
+        for (Map.Entry<String, Integer> e : u.votes.entrySet()) {
+            if (e.getValue() > n1) { n2 = n1; n1 = e.getValue(); top = e.getKey(); }
+            else if (e.getValue() > n2) n2 = e.getValue();
+        }
+        return n1 >= 2 && n1 > n2 ? top : null;
+    }
+
+    /** Card type key as used for card-type pictures: special type id, or -4/-2/-1 for normal gold/silver/bronze. */
+    static int typeRef(Card c) {
+        return c.rare > 1 ? c.rare : -tierBit(c.s[0]);
+    }
+
+    private final Map<Integer, Integer> clubLeague = new HashMap<>();
+
+    /** League of a card; cards from other sources take their club's league. */
+    int league(Card c) {
+        if (c.league >= 0) return c.league;
+        if (clubLeague.isEmpty()) {
+            Map<Integer, Map<Integer, Integer>> v = new HashMap<>();
+            for (Card x : base) if (x.league >= 0) v.computeIfAbsent(x.club, k -> new HashMap<>()).merge(x.league, 1, Integer::sum);
+            for (Map.Entry<Integer, Map<Integer, Integer>> e : v.entrySet()) {
+                clubLeague.put(e.getKey(), java.util.Collections.max(e.getValue().entrySet(), Map.Entry.comparingByValue()).getKey());
+            }
+            if (clubLeague.isEmpty()) clubLeague.put(Integer.MIN_VALUE, -1);
+        }
+        return clubLeague.getOrDefault(c.club, -1);
     }
 
     private Clue match(Fingerprint fp, char kind) {
@@ -460,13 +586,14 @@ public final class Engine {
         o.slot = r.slot;
         o.value = r.current.s[r.slot];
         String pos = null, typeKey = null;
-        int nation = -1, club = -1;
+        int nation = -1, club = -1, league = -1;
         boolean unknownIcon = false;
         for (Clue c : classifyAll(r.hints)) {
             o.clues.add(c);
             if (c.kind == 'P') pos = c.pos;
             else if (c.kind == NATION) nation = c.id;
             else if (c.kind == CLUB) club = c.id;
+            else if (c.kind == LEAGUE) league = c.id;
             else if (c.kind == TYPE) typeKey = c.typeKey;
         }
         lastClues = o.clues;
@@ -474,9 +601,9 @@ public final class Engine {
 
         List<Card> baseHits = new ArrayList<>(), customHits = new ArrayList<>();
         for (Card c : base) {
-            if ((c.isSpecial() || c.s[0] >= minBaseOvr) && matches(c, pos, nation, club)) baseHits.add(c);
+            if ((c.isSpecial() || c.s[0] >= minBaseOvr) && matches(c, pos, nation, club, league)) baseHits.add(c);
         }
-        for (Card c : customs) if (matches(c, pos, nation, club)) customHits.add(c);
+        for (Card c : customs) if (matches(c, pos, nation, club, league)) customHits.add(c);
 
         List<Card> pool = new ArrayList<>();
         if (typeKey != null) {
@@ -519,16 +646,19 @@ public final class Engine {
         }
         o.n = o.hi + o.lo;
         if (o.n == 0) {
-            // nothing fits all hints: drop the least certain hint (card type, then club, then nation)
-            int[][] tries = {{nation, club}, {nation, -1}, {-1, club}, {-1, -1}};
-            String[] what = {"the card type", "the club", "the nation", "club and nation"};
+            // nothing fits all hints: drop the least certain hint (card type, then club, league, nation)
+            int[][] tries = {{nation, club, league}, {nation, -1, league}, {nation, club, -1}, {-1, club, league},
+                    {nation, -1, -1}, {-1, -1, league}, {-1, club, -1}, {-1, -1, -1}};
+            String[] what = {"the card type", "the club", "the league", "the nation", "club and league",
+                    "club and nation", "league and nation", "every icon"};
             for (int i = 0; i < tries.length && o.n == 0; i++) {
                 if (i == 0 && typeKey == null) continue;
-                if (i > 0 && tries[i][0] == nation && tries[i][1] == club) continue;
+                int[] t = tries[i];
+                if (i > 0 && t[0] == nation && t[1] == club && t[2] == league) continue;
                 for (Card c : base) {
-                    if ((c.isSpecial() || c.s[0] >= minBaseOvr) && matches(c, pos, tries[i][0], tries[i][1])) count(o, c, r);
+                    if ((c.isSpecial() || c.s[0] >= minBaseOvr) && matches(c, pos, t[0], t[1], t[2])) count(o, c, r);
                 }
-                for (Card c : customs) if (matches(c, pos, tries[i][0], tries[i][1])) count(o, c, r);
+                for (Card c : customs) if (matches(c, pos, t[0], t[1], t[2])) count(o, c, r);
                 o.n = o.hi + o.lo;
                 if (o.n > 0) o.poolNote = "nothing fits every hint: odds ignore " + what[i] + " (less sure)";
             }
@@ -551,6 +681,11 @@ public final class Engine {
         if (nation >= 0 && c.nation != nation) return false;
         if (club >= 0 && c.club != club) return false;
         return true;
+    }
+
+    private boolean matches(Card c, String pos, int nation, int club, int league) {
+        if (!matches(c, pos, nation, club)) return false;
+        return league < 0 || league(c) == league;
     }
 
     static String tierName(int mask) {
@@ -702,15 +837,36 @@ public final class Engine {
                 if (c.id != card.nation) replaceRef(NATION, card.nation, c.fp);
                 continue;
             }
-            double dc = refDist(CLUB, card.club, c.fp);
-            boolean isClub = c.kind == CLUB || dc < 40;
-            if (isClub) {
+            if (c.kind == CLUB) {
                 if (c.id != card.club) replaceRef(CLUB, card.club, c.fp);
                 continue;
             }
-            if (card.rare < 0) continue;
-            // card-type icon: count which type the revealed cards had; the icon means the most common one
+            if (c.kind == LEAGUE) {
+                int lg = league(card);
+                if (lg >= 0 && c.id != lg) replaceRef(LEAGUE, lg, c.fp);
+                continue;
+            }
+            if (c.kind == UNKNOWN) {
+                // could be any kind not already shown by another hint of this question
+                java.util.Set<Character> shown = new java.util.HashSet<>();
+                for (Clue o : lastClues) if (o != c) shown.add(o.kind);
+                Unknown u = nearestUnknown(c.fp);
+                if (u == null) {
+                    u = new Unknown();
+                    u.fp = c.fp;
+                    unknowns.add(u);
+                }
+                if (!shown.contains(NATION) && card.nation >= 0) u.votes.merge("N:" + card.nation, 1, Integer::sum);
+                if (!shown.contains(CLUB) && card.club >= 0) u.votes.merge("C:" + card.club, 1, Integer::sum);
+                int lg = league(card);
+                if (!shown.contains(LEAGUE) && lg >= 0) u.votes.merge("L:" + lg, 1, Integer::sum);
+                if (!shown.contains(TYPE) && card.rare >= 0) u.votes.merge("T:" + typeRef(card), 1, Integer::sum);
+                if (decided(u) != null) note.append("new icon learned ");
+                continue;
+            }
+            if (c.kind != TYPE || card.rare < 0) continue;
             TypeInfo t = typeFor(c);
+            if (t.fixed) continue; // known from MADFUT's own picture
             t.base++;
             int vote = card.rare <= 1 ? 0 : card.rare;
             t.votes.merge(vote, 1, Integer::sum);
@@ -718,10 +874,7 @@ public final class Engine {
             for (Map.Entry<Integer, Integer> e : t.votes.entrySet()) {
                 if (e.getValue() > bestN) { best = e.getKey(); bestN = e.getValue(); }
             }
-            if (best != t.rare) {
-                t.tierMask = 0;
-                if (t.rare >= 0) note.append("icon relearned ");
-            }
+            if (best != t.rare) t.tierMask = 0;
             t.rare = best;
             t.confirm = bestN;
             if (vote == 0 && best == 0) t.tierMask |= tierBit(card.s[0]);
@@ -765,6 +918,8 @@ public final class Engine {
             case 'P': return c.pos;
             case NATION: return c.id < 0 ? "nation ?" : nations.getOrDefault(c.id, "nation " + c.id);
             case CLUB: return c.id < 0 ? "club ?" : clubs.getOrDefault(c.id, "club " + c.id);
+            case LEAGUE: return c.id < 0 ? "league ?" : leagues.getOrDefault(c.id, "league " + c.id);
+            case UNKNOWN: return "icon ?";
             default: {
                 TypeInfo t = c.typeKey == null ? null : types.get(c.typeKey);
                 if (t == null) return "type ?";

@@ -11,6 +11,7 @@ public final class Card {
     public String pos;           // primary position, e.g. "ST"
     public int nation = -1;      // EA nation id, -1 = unknown
     public int club = -1;        // EA club id, -1 = unknown
+    public int league = -1;      // league id, -1 = unknown
     public boolean custom;       // learned while playing (special card), not from the EA database
     public String typeKey;       // card-type icon key for learned cards (null = unknown)
     public int rare = -1;        // card type id (FUT rareflag); 0/1 = normal gold/silver/bronze, -1 = unknown
