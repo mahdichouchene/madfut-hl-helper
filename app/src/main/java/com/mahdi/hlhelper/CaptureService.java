@@ -48,7 +48,7 @@ public class CaptureService extends Service {
     static final String EXTRA_CODE = "code", EXTRA_DATA = "data";
     static final String LEARNED_FILE = "learned.tsv";
     private static final String TAG = "HLHelper";
-    private static final long PERIOD_MS = 500;
+    private static final long PERIOD_MS = 120;
 
     static volatile boolean running;
     static volatile String lastInfo;
@@ -68,6 +68,8 @@ public class CaptureService extends Service {
     private Engine.Odds lastOdds;
     private volatile boolean details;
     private volatile boolean saveNext;
+    private int[] pixels;
+    private String lastShown;
     private long lastSeen;
     private String learnedNote = "";
 
@@ -186,19 +188,24 @@ public class CaptureService extends Service {
         }
         int w = bmp.getWidth(), h = bmp.getHeight();
 
-        Text text = Tasks.await(ocr.process(InputImage.fromBitmap(bmp, 0)));
+        // read only the band with the card, the hints and the question: much faster than the whole screen
+        int y0 = Math.round(h * 0.33f), y1 = Math.round(h * 0.72f);
+        Bitmap band = Bitmap.createBitmap(bmp, 0, y0, w, y1 - y0);
+        Text text = Tasks.await(ocr.process(InputImage.fromBitmap(band, 0)));
+        band.recycle();
         List<OcrEl> lines = new ArrayList<>(), words = new ArrayList<>();
         for (Text.TextBlock block : text.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
                 Rect r = line.getBoundingBox();
-                if (r != null) lines.add(new OcrEl(line.getText(), r.left, r.top, r.right, r.bottom));
+                if (r != null) lines.add(new OcrEl(line.getText(), r.left, r.top + y0, r.right, r.bottom + y0));
                 for (Text.Element el : line.getElements()) {
                     Rect er = el.getBoundingBox();
-                    if (er != null) words.add(new OcrEl(el.getText(), er.left, er.top, er.right, er.bottom));
+                    if (er != null) words.add(new OcrEl(el.getText(), er.left, er.top + y0, er.right, er.bottom + y0));
                 }
             }
         }
-        int[] px = new int[w * h];
+        if (pixels == null || pixels.length != w * h) pixels = new int[w * h];
+        int[] px = pixels;
         bmp.getPixels(px, 0, w, 0, 0, w, h);
 
         ScreenParser.Read read = parser.parse(w, h, px, lines, words);
@@ -259,6 +266,9 @@ public class CaptureService extends Service {
     }
 
     private void show(String s, int color) {
+        String key = color + s;
+        if (key.equals(lastShown)) return;
+        lastShown = key;
         main.post(() -> {
             if (overlay != null) overlay.set(s, color);
         });
