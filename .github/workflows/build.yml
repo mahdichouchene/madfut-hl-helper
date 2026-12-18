@@ -34,6 +34,10 @@ jobs:
         continue-on-error: true
         run: python scripts/fetch_futmind.py app/src/main/assets
 
+      - name: Probe (debug)
+        continue-on-error: true
+        run: python scripts/probe.py
+
       - name: Spot-check cards
         run: grep -P "\t(Beier|Truffert|Mayulu|Torres|Foden|Lizarazu|Henry|Cole)\t" app/src/main/assets/cards.tsv | head -40 || true
 
