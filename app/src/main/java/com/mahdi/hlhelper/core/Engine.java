@@ -85,6 +85,7 @@ public final class Engine {
         while ((line = br.readLine()) != null) {
             String[] p = line.split("\t");
             if (p.length < 13 || p[0].equals("id")) continue;
+            if (p.length > 14 && p[14].trim().equals("1")) continue; // women's cards are not in Higher or Lower
             try {
                 Card c = new Card();
                 c.name = p[1];
