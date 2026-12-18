@@ -423,6 +423,8 @@ public final class Engine {
             if (d < bd) { bd = d; best = r; }
         }
         if (best != null && bd < clearMatch) return fromRef(best.kind, best.id, bd, fp);
+        // a card-type picture only counts when it is a clear match (card designs look alike)
+        if (best != null && best.kind == TYPE && bd >= typeRefMatch) bd = poorMatch;
         boolean poor = bd >= poorMatch;
         // 2) what reveals taught (2 agreeing reveals, or 1 when no picture looks like it)
         Ref lb = null;
@@ -447,7 +449,20 @@ public final class Engine {
         return c;
     }
 
+    /** MADFUT's "Icons" and "Heroes" clubs: their badge is the icon / hero card-type icon. */
+    static final int ICONS_CLUB = 112658, HEROES_CLUB = 114605;
+    public double typeRefMatch = 25;
+
+    private int typeIdByName(String name) {
+        for (Map.Entry<Integer, String> e : typeNames.entrySet()) if (e.getValue().equals(name)) return e.getKey();
+        return Integer.MIN_VALUE;
+    }
+
     private Clue fromRef(char kind, int id, double dist, Fingerprint fp) {
+        if (kind == CLUB && (id == ICONS_CLUB || id == HEROES_CLUB)) {
+            int t = typeIdByName(id == ICONS_CLUB ? "icon" : "hero");
+            if (t != Integer.MIN_VALUE) { kind = TYPE; id = t; }
+        }
         Clue c = new Clue();
         c.fp = fp;
         c.dist = dist;
@@ -482,15 +497,26 @@ public final class Engine {
         return best;
     }
 
-    /** The answer the reveals agree on: seen at least twice and more often than anything else. */
+    /**
+     * What the reveals say this icon is: the answer seen most often. On a tie, club beats card type beats
+     * league beats nation (every league and nation has a MADFUT picture, so an icon without a matching
+     * picture is most likely a club badge or a card type).
+     */
     private static String decided(Unknown u) {
         String top = null;
-        int n1 = 0, n2 = 0;
+        int n1 = 0;
         for (Map.Entry<String, Integer> e : u.votes.entrySet()) {
-            if (e.getValue() > n1) { n2 = n1; n1 = e.getValue(); top = e.getKey(); }
-            else if (e.getValue() > n2) n2 = e.getValue();
+            int n = e.getValue();
+            if (n > n1 || (n == n1 && rank(e.getKey()) < rank(top))) { n1 = n; top = e.getKey(); }
         }
-        return n1 >= 2 && n1 > n2 ? top : null;
+        return top;
+    }
+
+    private static int rank(String key) {
+        if (key == null) return 99;
+        // the Icons / Heroes "club" is only a general card type: a specific card type comes first
+        if (key.equals("C:" + ICONS_CLUB) || key.equals("C:" + HEROES_CLUB)) return 2;
+        return new int[]{0, 1, 3, 4}["CTLN".indexOf(key.charAt(0))];
     }
 
     /** Card type key as used for card-type pictures: special type id, or -4/-2/-1 for normal gold/silver/bronze. */
