@@ -104,6 +104,8 @@ def main():
         if t <= 1:
             continue  # normal cards: MADFUT's own list is complete
         t = rename.get(t, t)
+        if t <= 1:
+            continue
         if t not in names:
             names[t] = f"promo #{t}"
         row = [r[0], r[1], int(r[2]), r[3], r[4], r[5], r[6]] + r[7:13] + [t, r[14]]
